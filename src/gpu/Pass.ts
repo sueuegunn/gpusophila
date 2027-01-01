@@ -31,10 +31,13 @@ type PassOptions = {
   readonly colorMode?: ColorMode;
 };
 
-const PassStruct = defineStruct('PassUniforms', {
+const PassStruct = defineStruct('gs_internal_Pass', {
   // of the sun in a shadow pass, so that the same vertex shader draws both
   viewProjection: 'mat4x4f',
   shadowViewProjection: 'mat4x4f',
+  // The camera in homogeneous coordinates, whose w is 0 if it looks at everything from one direction.
+  // Made from viewProjection, so that a Camera does not have to tell where it is.
+  eye: 'vec4f',
   lightDirection: 'vec4f',
   lightColor: 'vec4f',
   ambient: 'vec4f',
@@ -54,6 +57,7 @@ const DEFAULT_AMBIENT = Color.linear(0.1, 0.1, 0.1);
 const BLACK = Color.linear(0, 0, 0);
 
 const viewProjection = Matrix4.identity();
+const inverse = Matrix4.identity();
 const direction = Vector3.zero();
 
 /** Reach for each number of samples, which make a square */
@@ -79,11 +83,20 @@ const writeShadow = (out: Float32Array, {shadow, shadowSamples = 9}: PassOptions
     fail(`beginPass(): shadowSamples is ${shadowSamples}, but it must be 1, 9 or 25.`);
 };
 
+const writeEye = (out: Float32Array, matrix: Matrix4): void => {
+  // all lines of sight meet at the point that becomes (0, 0, -1, 0)
+  const {elements} = inverse.copy(matrix).invert() ?? fail('beginPass(): the matrix of the camera can not be inverted.');
+  for (let i = 0; i < 4; i++) {
+    out[PassStruct.offsets.eye + i] = -elements[8 + i];
+  }
+};
+
 const writePassUniforms = (out: Float32Array, options: PassOptions, aspect: number, mode: ColorMode): void => {
   const {camera, light, ambient = DEFAULT_AMBIENT, clear = BLACK} = options;
   const {offsets} = PassStruct;
   camera.writeViewProjection(aspect, viewProjection);
   out.set(viewProjection.elements, offsets.viewProjection);
+  writeEye(out, viewProjection);
 
   writeDirection(direction, light);
   out.set(direction.elements, offsets.lightDirection);
@@ -97,6 +110,7 @@ const writeShadowPassUniforms = (out: Float32Array, target: ShadowMap): void => 
   const {offsets} = PassStruct;
   out.fill(0);
   out.set(target.viewProjection.elements, offsets.viewProjection);
+  writeEye(out, target.viewProjection);
   out.set(target.direction.elements, offsets.lightDirection);
 };
 

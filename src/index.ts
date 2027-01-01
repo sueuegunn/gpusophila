@@ -14,7 +14,9 @@ import type {Pass, PassOptions} from './gpu/Pass.ts';
 import type {ShadowMap, ShadowMapOptions, ShadowPassOptions} from './gpu/ShadowMap.ts';
 import type {Viewport} from './gpu/Viewport.ts';
 import {DirectionalLight, type DirectionalLightOptions} from './light/DirectionalLight.ts';
+import {ShaderRenderer, type ShaderDrawOptions, type ShaderRendererOptions} from './renderer/ShaderRenderer.ts';
 import {StandardRenderer} from './renderer/StandardRenderer.ts';
+import type {UniformFields, UniformValues} from './renderer/uniforms.ts';
 
 export {
   BoxFactory,
@@ -23,6 +25,7 @@ export {
   GltfLoader,
   Gpu,
   PerspectiveCamera,
+  ShaderRenderer,
   StandardRenderer,
   Transform,
 };
@@ -42,7 +45,11 @@ export type {
   GpuRequestOptions,
   PassOptions,
   PerspectiveCameraOptions,
+  ShaderDrawOptions,
+  ShaderRendererOptions,
   ShadowMapOptions,
   ShadowPassOptions,
+  UniformFields,
+  UniformValues,
   Viewport,
 };

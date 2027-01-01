@@ -49,7 +49,7 @@ class BoxFactory {
       uvs: toFloatBuffer(uvs),
       skinning: null,
       indices: toIndices(indices, positions.length / 3),
-      material: {baseColor: color, baseColorTexture: null, alphaMode: 'opaque', alphaCutoff: 0, doubleSided: false},
+      material: {baseColor: color, baseColorTexture: null, alphaMode: 'opaque', alphaCutoff: 0.5, doubleSided: false},
     } as const;
     return new AssetPack([{transform: new Transform(), mesh: {primitives: [primitive]}, children: []}]);
   }

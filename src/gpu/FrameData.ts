@@ -3,10 +3,12 @@ import {FrameArena} from './FrameArena.ts';
 import {InstanceStruct} from './InstanceStruct.ts';
 import {PASS_BYTE_STRIDE, PassStruct} from './Pass.ts';
 import {PassBindGroups} from './PassBindGroups.ts';
+import {UNIFORM_BYTE_STRIDE} from './UniformBindGroups.ts';
 
 const PASSES_PER_CHUNK = 16;
 const INSTANCES_PER_CHUNK = 1024;
 const BONES_PER_CHUNK = 8192;
+const UNIFORMS_PER_CHUNK = 64;
 const MATRIX_BYTES = 64;
 
 const createLayout = (device: GPUDevice, label: string, buffers: readonly GPUBufferBindingLayout[]): GPUBindGroupLayout => {
@@ -33,6 +35,8 @@ const BONE_LAYOUT: GPUBufferBindingLayout = {type: 'read-only-storage', minBindi
 class FrameData {
   readonly passes: FrameArena;
   readonly instances: FrameArena;
+  /** Uniforms of custom shaders */
+  readonly uniforms: FrameArena;
   /** One matrix for each joint */
   readonly bones: FrameArena;
 
@@ -45,6 +49,12 @@ class FrameData {
   constructor(device: GPUDevice) {
     this.passes = createPasses(device);
     this.instances = createStorage(device, 'gpusophila instances', InstanceStruct.byteSize, INSTANCES_PER_CHUNK);
+    this.uniforms = new FrameArena(device, {
+      label: 'gpusophila uniforms',
+      usage: GPUBufferUsage.UNIFORM,
+      byteStride: UNIFORM_BYTE_STRIDE,
+      slotsPerChunk: UNIFORMS_PER_CHUNK,
+    });
     this.bones = createStorage(device, 'gpusophila bones', MATRIX_BYTES, BONES_PER_CHUNK);
 
     const {passes, instances, bones} = this;
@@ -60,12 +70,14 @@ class FrameData {
   flush(): void {
     this.passes.flush();
     this.instances.flush();
+    this.uniforms.flush();
     this.bones.flush();
   }
 
   reset(): void {
     this.passes.reset();
     this.instances.reset();
+    this.uniforms.reset();
     this.bones.reset();
   }
 
@@ -73,6 +85,7 @@ class FrameData {
     this.passes.dispose();
     this.passBindGroups.dispose();
     this.instances.dispose();
+    this.uniforms.dispose();
     this.bones.dispose();
   }
 }

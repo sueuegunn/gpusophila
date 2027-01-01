@@ -14,7 +14,7 @@ define(globalThis, 'devicePixelRatio', 1);
 define(globalThis.navigator, 'gpu', {getPreferredCanvasFormat: () => 'bgra8unorm'});
 
 /** Records the calls to WebGPU, without drawing anything */
-const createFakeGpu = (options: GpuOptions = {}) => {
+const createFakeGpu = (options: GpuOptions = {}, shaderMessages: readonly Partial<GPUCompilationMessage>[] = []) => {
   const calls: Call[] = [];
   let lose: (info: GPUDeviceLostInfo) => void = () => {};
 
@@ -58,7 +58,9 @@ const createFakeGpu = (options: GpuOptions = {}) => {
     createBindGroupLayout: record('createBindGroupLayout', () => ({})),
     createBindGroup: record('createBindGroup', (descriptor) => ({descriptor})),
     createPipelineLayout: record('createPipelineLayout', () => ({})),
-    createShaderModule: record('createShaderModule', () => ({})),
+    createShaderModule: record('createShaderModule', () => ({getCompilationInfo: async () => ({messages: shaderMessages})})),
+    pushErrorScope: () => {},
+    popErrorScope: async () => null,
     createRenderPipeline: record('createRenderPipeline', (descriptor) => ({descriptor, getBindGroupLayout: () => ({})})),
     createSampler: record('createSampler', () => ({})),
     createCommandEncoder: record('createCommandEncoder', () => ({

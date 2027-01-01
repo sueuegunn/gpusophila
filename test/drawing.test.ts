@@ -167,7 +167,7 @@ test('the primitives of an instance share its bones, and a draw is split where t
   const sent = fake.callsOf('writeBuffer').filter(([buffer]) => buffer.descriptor.label === 'gpusophila bones');
   expect(sent.map(([, , data]) => data.length / 16)).toEqual([6000, 3000]);
   expect([sent[0][2][12], sent[0][2][3000 * 16 + 12], sent[1][2][12]]).toEqual([1, 2, 3]);
-  expect(fake.callsOf('createRenderPipeline').map(([{vertex}]) => [vertex.entryPoint, vertex.buffers.length])).toEqual([['skinnedVertexMain', 5]]);
+  expect(fake.callsOf('createRenderPipeline').map(([{vertex}]) => [vertex.entryPoint, vertex.buffers.length])).toEqual([['gs_internal_skinnedVertexMain', 5]]);
 });
 
 test('a skin with more joints than a buffer usually has is drawn', () => {

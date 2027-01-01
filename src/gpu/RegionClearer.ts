@@ -12,7 +12,7 @@ fn vertexMain(@builtin(vertex_index) index: u32) -> @builtin(position) vec4f {
 
 @fragment
 fn fragmentMain() -> @location(0) vec4f {
-  return encodeOutput(pass_.clearColor);
+  return gs_internal_encodeOutput(gs_internal_pass.clearColor);
 }
 `;
 

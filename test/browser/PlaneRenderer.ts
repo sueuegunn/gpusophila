@@ -16,12 +16,12 @@ struct Output {
 fn vertexMain(@builtin(vertex_index) index: u32) -> Output {
   let corners = array(vec2f(-1, 1), vec2f(1, 1), vec2f(-1, -1), vec2f(1, -1));
   let worldPosition = vec3f(X + corners[index].x * HALF, Y, corners[index].y * HALF);
-  return Output(pass_.viewProjection * vec4f(worldPosition, 1.0), worldPosition);
+  return Output(gs_internal_pass.viewProjection * vec4f(worldPosition, 1.0), worldPosition);
 }
 
 @fragment
 fn fragmentMain(input: Output) -> @location(0) vec4f {
-  return encodeOutput(vec4f(getSunlight(input.worldPosition, vec3f(0.0, 1.0, 0.0)), 1.0));
+  return gs_internal_encodeOutput(vec4f(gs_internal_getSunlight(input.worldPosition, vec3f(0.0, 1.0, 0.0)), 1.0));
 }
 `;
 

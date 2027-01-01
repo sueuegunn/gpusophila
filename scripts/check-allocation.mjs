@@ -1,8 +1,8 @@
-// Measures the bytes that applying animations and StandardRenderer.draw() allocate per call once optimized by V8, the engine of Chrome.
+// Measures the bytes that applying animations and the draw() of renderers allocate per call once optimized by V8, the engine of Chrome.
 // Run `bun run build` first, then `bun run check:alloc`. Bun can not run this because its engine is not V8.
 import {Vector3} from 'mathue';
 import {readFile} from 'node:fs/promises';
-import {BoxFactory, Color, DirectionalLight, GltfLoader, Gpu, PerspectiveCamera, StandardRenderer} from '../dist/index.js';
+import {BoxFactory, Color, DirectionalLight, GltfLoader, Gpu, PerspectiveCamera, ShaderRenderer, StandardRenderer} from '../dist/index.js';
 
 const DRAWS = 100;
 const INSTANCES = 50;
@@ -33,11 +33,14 @@ const passEncoder = nothing(
 );
 const device = {
   ...objects(
-    'createBindGroupLayout', 'createBindGroup', 'createPipelineLayout', 'createShaderModule', 'createRenderPipeline', 'createSampler',
+    'createBindGroupLayout', 'createBindGroup', 'createPipelineLayout', 'createRenderPipeline', 'createSampler',
   ),
   limits: {maxTextureDimension2D: 8192},
   lost: new Promise(() => {}),
   queue: nothing('submit', 'writeBuffer', 'writeTexture', 'copyExternalImageToTexture'),
+  createShaderModule: () => ({getCompilationInfo: async () => ({messages: []})}),
+  pushErrorScope() {},
+  popErrorScope: async () => null,
   createTexture: () => texture,
   createBuffer: ({size}) => ({getMappedRange: () => new ArrayBuffer(size), unmap() {}, destroy() {}}),
   createCommandEncoder: () => ({beginRenderPass: () => passEncoder, finish: () => ({})}),
@@ -51,6 +54,11 @@ const canvas = {
 const gpu = Gpu.create(device);
 const standard = new StandardRenderer(gpu);
 const white = Color.linear(1, 1, 1);
+const shader = await ShaderRenderer.create(gpu, {
+  uniforms: {time: 'f32', offset: 'vec3f', tint: 'color'},
+  vertex: 'fn moveVertex(vertex: gs_Vertex) -> gs_Vertex { return vertex; }',
+});
+const shaderOptions = {uniforms: {time: 0.5, offset: new Vector3(0.1, 0.2, 0.3), tint: Color.fromHex('#14b8a6')}};
 const passOptions = {
   target: gpu.createCanvasTarget(canvas),
   camera: new PerspectiveCamera({
@@ -86,6 +94,7 @@ const drawAll = (pass) => {
       foxes[j].blendAnimation('Run', times[1 + i + j], times[1 + i]);
     }
     standard.draw(pass, foxes);
+    shader.draw(pass, instances, shaderOptions);
   }
 };
 
@@ -134,7 +143,7 @@ for (let attempt = 1; attempt <= MAX_ATTEMPTS && bytes > MAX_BYTES_PER_DRAW * DR
 }
 
 const bytesPerDraw = bytes / DRAWS;
-const result = `Drawing ${INSTANCES} boxes and ${FOXES} animated foxes: ${bytesPerDraw.toFixed(1)} bytes/call`;
+const result = `Drawing ${INSTANCES} boxes, ${FOXES} animated foxes and a custom shader: ${bytesPerDraw.toFixed(1)} bytes/call`;
 if (bytesPerDraw > MAX_BYTES_PER_DRAW) {
   console.error(`Allocating. ${result}`);
   process.exitCode = 1;

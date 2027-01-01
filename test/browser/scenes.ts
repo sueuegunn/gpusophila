@@ -1,12 +1,13 @@
 // Runs in Chrome by `bun run check:browser`. Draws each scene, and sends the colors of its pixels to the script.
 import {Matrix4, Vector3} from 'mathue';
 import {
-  BoxFactory, Color, DirectionalLight, GltfLoader, Gpu, PerspectiveCamera, StandardRenderer, Transform,
-  type CanvasTarget, type ColorMode, type ModelInstance, type Pass,
+  BoxFactory, Color, DirectionalLight, GltfLoader, Gpu, PerspectiveCamera, ShaderRenderer, StandardRenderer, Transform,
+  type Camera, type CanvasTarget, type ColorMode, type ModelInstance, type Pass, type PassOptions,
 } from '../../src/index.ts';
 import {AssetPack, type AssetImage, type AssetMaterial, type AssetSampler} from '../../src/asset/AssetPack.ts';
 import {toFloatBuffer, toIndices} from '../../src/asset/buffers.ts';
 import {PlaneRenderer} from './PlaneRenderer.ts';
+import {TINTED, VIEW_DIRECTION, LIGHTS, STRIPED} from './customShaders.ts';
 
 type Point = readonly [x: number, y: number];
 type Check = {readonly name: string; readonly actual: unknown; readonly expected: unknown};
@@ -410,6 +411,110 @@ const checkShadow = async (gpu: Gpu, standard: StandardRenderer): Promise<void> 
   });
 };
 
+type Draw = (options: Partial<PassOptions>, drawScene: DrawScene, points: readonly Point[]) => string[];
+
+const checkShader = async (gpu: Gpu, standard: StandardRenderer): Promise<void> => {
+  const target = createTarget(gpu, 4);
+  const common = {target, camera: front, light: sun, ambient: BLACK, clear: WHITE};
+  const box = BoxFactory.create({size: Vector3.one(), color: WHITE}).instantiate();
+  const draw: Draw = (options, drawScene, points) => {
+    const frame = gpu.beginFrame();
+    const pass = frame.beginPass({...common, ...options});
+    drawScene(pass);
+    pass.end();
+    frame.submit();
+    return readColors(target, points);
+  };
+  await checkShaderUniforms(gpu, standard, draw, box);
+  await checkShaderLight(gpu, draw, box);
+  await checkShaderView(gpu, draw);
+  await checkShaderAlpha(gpu, standard, draw, box);
+  await checkShaderMistakes(gpu);
+};
+
+const checkShaderUniforms = async (gpu: Gpu, standard: StandardRenderer, draw: Draw, box: ModelInstance): Promise<void> => {
+  const tinted = await ShaderRenderer.create(gpu, TINTED);
+  for (const colorMode of ['linear', 'srgbBlend', 'srgb'] as const) {
+    const actual = draw({colorMode, clear: hex('#336699')}, (pass) => {
+      tinted.draw(pass, [box], {uniforms: {offset: new Vector3(-1, 0, 0), strength: 1, tint: hex('#ef4444')}});
+      tinted.draw(pass, [box], {uniforms: {offset: new Vector3(1, 0, 0), strength: 1, tint: hex('#14b8a6')}});
+      standard.draw(pass, [box]);
+    }, [[1 / 3, 0.5], [2 / 3, 0.5], [0.5, 0.5], [0.02, 0.02]]);
+    checks.push({name: `uniforms keep the values of each draw (${colorMode})`, actual, expected: ['#ef4444', '#14b8a6', '#ffffff', '#336699']});
+  }
+};
+
+const checkShaderLight = async (gpu: Gpu, draw: Draw, box: ModelInstance): Promise<void> => {
+  const lights = await ShaderRenderer.create(gpu, LIGHTS);
+  checks.push({
+    name: 'light functions add up',
+    actual: draw({ambient: Color.linear(0.25, 0.5, 0)}, (pass) => lights.draw(pass, [box]), [[0.5, 0.5]]),
+    // ambient only in red, the sun only in green, and the difference of their sum in blue
+    expected: ['#89ff00'],
+  });
+};
+
+/** Looks at the direction to the camera from x = 2/3 of the screen, where the front of the box is */
+const checkShaderView = async (gpu: Gpu, draw: Draw): Promise<void> => {
+  const view = await ShaderRenderer.create(gpu, VIEW_DIRECTION);
+  const wide = BoxFactory.create({size: new Vector3(4, 1, 1), color: WHITE}).instantiate();
+  const readDirection = (camera: Camera): number[] => {
+    const [color] = draw({camera, colorMode: 'srgb'}, (pass) => view.draw(pass, [wide]), [[2 / 3, 0.5]]);
+    return [1, 3, 5].map((start) => parseInt(color.slice(start, start + 2), 16));
+  };
+  const side = -Math.tan(Math.PI / 8) * 1.5 / 3;
+  const flat: Camera = {
+    writeViewProjection: (aspect, out) => out.orthographic(-aspect * 2, aspect * 2, -2, 2, -10, 10, {depthZeroToOne: true}),
+  };
+  for (const [name, camera, x] of [['perspective', front, side], ['orthographic', flat, 0]] as const) {
+    const expected = [x, 0, 1].map((value) => (value / Math.hypot(x, 1) * 0.5 + 0.5) * 255);
+    const actual = readDirection(camera);
+    checks.push({
+      name: `the direction to a camera is known from its matrix (${name}: ${actual})`,
+      actual: actual.every((value, i) => Math.abs(value - expected[i]) < 2),
+      expected: true,
+    });
+  }
+};
+
+/** The left half of the shape has alpha 0.2 */
+const checkShaderAlpha = async (gpu: Gpu, standard: StandardRenderer, draw: Draw, box: ModelInstance): Promise<void> => {
+  const ground = BoxFactory.create({size: new Vector3(20, 1, 20), color: WHITE}).instantiate();
+  ground.transform.position.set(0, -0.5, 0);
+  const actual: Record<string, readonly string[][]> = {};
+  for (const alphaMode of ['opaque', 'mask', 'blend'] as const) {
+    const striped = await ShaderRenderer.create(gpu, {...STRIPED, alphaMode});
+    const uniforms = {height: 0};
+    const colors = draw({colorMode: 'srgb'}, (pass) => striped.draw(pass, [box], {uniforms}), [[0.45, 0.5], [0.55, 0.5]]);
+    // moved up only by the shader. The box is hollow where it is cut, so only its top stops the sun at 2.75.
+    const shadow = readShadow(
+      gpu, (pass) => striped.draw(pass, [box], {uniforms: {height: 2}}), (pass) => standard.draw(pass, [ground]), [1.2, 2.75, 3.5],
+    );
+    actual[alphaMode] = [colors, shadow];
+  }
+  const [lit, dark] = ['#dbdbdb', '#000000'];
+  checks.push({
+    name: 'alphaMode replaces that of the material, and shadows follow both functions',
+    actual,
+    expected: {
+      opaque: [[dark, dark], [dark, dark, lit]],
+      mask: [['#ffffff', dark], [lit, dark, lit]],
+      blend: [['#cccccc', dark], [lit, lit, lit]],
+    },
+  });
+};
+
+const checkShaderMistakes = async (gpu: Gpu): Promise<void> => {
+  const vertex = '\nfn moveVertex(vertex: gs_Vertex) -> gs_Vertex {\n  return vertex;\n}\n';
+  const fragment = 'fn shade(surface: gs_Surface) -> gs_Output {\n  let x = gs_uniforms.nothing;\n  return gs_createOutput(surface);\n}';
+  const message = await ShaderRenderer.create(gpu, {uniforms: {time: 'f32'}, vertex, fragment}).then(() => 'no error', String);
+  checks.push({
+    name: `a mistake in a shader throws with its line (${message})`,
+    actual: message.includes('the fragment code, line 2:\n  let x = gs_uniforms.nothing;'),
+    expected: true,
+  });
+};
+
 const checkFox = async (gpu: Gpu, standard: StandardRenderer): Promise<void> => {
   const pack = await GltfLoader.load('/Fox.gltf');
   if (!pack) {
@@ -490,6 +595,7 @@ const main = async (): Promise<void> => {
   await checkSettings(gpu, standard);
   checkSkin(gpu, standard);
   await checkShadow(gpu, standard);
+  await checkShader(gpu, standard);
   await checkFox(gpu, standard);
   checkCanvasSize(gpu);
   // errors of WebGPU arrive later
