@@ -1,5 +1,7 @@
 import {afterEach, beforeEach, expect, spyOn, test, type Mock} from 'bun:test';
-import {GltfLoader} from '../src/index.ts';
+import {Quaternion, Vector3} from 'mathue';
+import {GltfLoader, Transform} from '../src/index.ts';
+import {applyChannel} from '../src/asset/AssetAnimation.ts';
 import type {AssetBuffer, AssetPrimitive} from '../src/asset/AssetPack.ts';
 
 const FLOAT = 5126;
@@ -213,4 +215,113 @@ test('an index beyond the vertices returns null', async () => {
   const POSITION = builder.add(QUAD, FLOAT, 'VEC3', 4);
   const indices = builder.add(Uint8Array.of(0, 1, 4), UNSIGNED_BYTE, 'SCALAR', 3);
   expect(loadPrimitive(builder, {attributes: {POSITION}, indices})).rejects.toThrow('does not exist');
+});
+
+const MAT4_MOVE = (x: number): number[] => [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, x, 0, 0, 1];
+
+/** A triangle whose skin is skins[1] and whose joints are nodes[2] and nodes[3] */
+const loadSkinned = (change: {joints?: number[]; jointIndices?: number[]; weights?: number[]; animations?: object[]} = {}) => {
+  const {joints = [2, 3], jointIndices = [0, 1, 9, 9, 1, 0, 0, 0, 0, 0, 0, 0], weights = [1, 3, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0]} = change;
+  const builder = createBuilder();
+  const attributes = {
+    POSITION: builder.add(QUAD.slice(0, 9), FLOAT, 'VEC3', 3),
+    JOINTS_0: builder.add(Uint8Array.from(jointIndices), UNSIGNED_BYTE, 'VEC4', 3),
+    WEIGHTS_0: builder.add(Float32Array.from(weights), FLOAT, 'VEC4', 3),
+  };
+  const inverseBindMatrices = builder.add(Float32Array.from([...MAT4_MOVE(-1), ...MAT4_MOVE(-2)]), FLOAT, 'MAT4', 2);
+  const times = builder.add(Float32Array.of(1, 2, 4), FLOAT, 'SCALAR', 3);
+  const translations = builder.add(Float32Array.of(0, 0, 0, 10, 0, 0, 20, 0, 0), FLOAT, 'VEC3', 3);
+  const half = Math.SQRT1_2;
+  // x, y, z, w: 90 degrees around the z axis, and back
+  const rotations = builder.add(Float32Array.of(0, 0, 0, 1, 0, 0, half, half, 0, 0, 0, 1), FLOAT, 'VEC4', 3);
+  const tangents = Array(3).fill(99);
+  const splines = builder.add(Float32Array.from([1, 2, 3].flatMap((x) => [...tangents, x, 0, 0, ...tangents])), FLOAT, 'VEC3', 9);
+  const animate = (name: string, node: number, path: string, output: number, interpolation?: string) => {
+    return {name, channels: [{sampler: 0, target: {node, path}}], samplers: [{input: times, output, interpolation}]};
+  };
+  return load(builder, {
+    nodes: [{mesh: 0, skin: 1}, {children: [2]}, {children: [3], translation: [1, 0, 0]}, {translation: [1, 0, 0]}],
+    meshes: [{primitives: [{attributes}]}],
+    skins: [{joints: [3]}, {joints, inverseBindMatrices}],
+    animations: change.animations ?? [
+      animate('Move', 2, 'translation', translations),
+      animate('Step', 2, 'translation', translations, 'STEP'),
+      animate('Turn', 3, 'rotation', rotations),
+      animate('Spline', 2, 'translation', splines, 'CUBICSPLINE'),
+      animate('Move', 2, 'translation', translations),
+    ],
+  });
+};
+
+test('a skin is connected to its joints, and the weights add up to 1', async () => {
+  const pack = await loadSkinned();
+  const [{skin}, root] = pack!.roots;
+  const [first] = root.children;
+  expect(skin!.joints).toEqual([first, first.children[0]]);
+  expect(skin!.joints[0]).toBe(first);
+  expect(skin!.inverseBindMatrices.map(({elements}) => elements[12])).toEqual([-1, -2]);
+
+  const {skinning} = [...pack!.primitives][0];
+  // joints without a weight are 0, and a vertex without weights follows the first joint
+  expect(floats(skinning!.joints)).toEqual([0, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0]);
+  expect(floats(skinning!.weights)).toEqual([0.25, 0.75, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0]);
+  expect(skinning!.jointCount).toBe(2);
+});
+
+test('an animation gives the pose at any time', async () => {
+  const pack = await loadSkinned();
+  expect(pack!.animationNames).toEqual(['Move', 'Step', 'Turn', 'Spline', 'Move#4']);
+  expect(pack!.getAnimationDuration('Move')).toBe(4);
+  expect(lastWarning()).toContain('CUBICSPLINE');
+
+  const instance = pack!.instantiate();
+  const [first, second] = instance.skins[0].joints;
+  const positionAt = (name: string, seconds: number): number => {
+    instance.applyAnimation(name, seconds);
+    return first.transform.position.x;
+  };
+  expect([-5, 0, 1, 1.5, 2, 3, 4, 100].map((seconds) => positionAt('Move', seconds))).toEqual([0, 0, 0, 5, 10, 15, 20, 20]);
+  expect([1.9, 2, 3.9, 4].map((seconds) => positionAt('Step', seconds))).toEqual([0, 10, 10, 20]);
+  expect([1, 1.5, 4].map((seconds) => positionAt('Spline', seconds))).toEqual([1, 1.5, 3]);
+
+  // the previous animation leaves nothing behind
+  expect(positionAt('Turn', 1.5)).toBe(1);
+  const {a, b, c, d} = second.transform.rotation;
+  expect([a, b, c, d].map((value) => Number(value.toFixed(4)))).toEqual([0.9239, 0, 0, 0.3827]);
+});
+
+test('rotations are interpolated like mathue does', () => {
+  const rotations = [[0, 1], [0, 3.1], [0.5, 0.50001], [-2, 2], [0, 6]].map((angles) => angles.map((angle) => {
+    return Quaternion.fromAxisAndAngle(new Vector3(0.6, 0, 0.8), angle);
+  }));
+  for (const [from, to] of rotations) {
+    for (const t of [0.1, 0.5, 0.9]) {
+      const transform = new Transform();
+      const values = Float32Array.of(from.a, from.b, from.c, from.d, to.a, to.b, to.c, to.d);
+      const node = {transform, children: []};
+      applyChannel({node, property: 'rotation', times: Float32Array.of(2, 3), values, isStep: false}, 2 + t, transform);
+      const expected = from.clone().slerp(to, t);
+      transform.rotation.elements.forEach((value, i) => expect(value).toBeCloseTo(expected.elements[i], 5));
+    }
+  }
+});
+
+test('instances do not share their poses, and mistakes in an animation throw', async () => {
+  const pack = await loadSkinned();
+  const [moved, still] = [pack!.instantiate(), pack!.instantiate()];
+  moved.applyAnimation('Move', 4);
+  expect(still.skins[0].joints[0].transform.position.x).toBe(1);
+  expect(() => moved.applyAnimation('Walk', 0)).toThrow('Move, Step, Turn');
+  expect(() => moved.applyAnimation('Move', 1 % 0)).toThrow('NaN');
+});
+
+test.each([
+  ['a joint outside the scene', {joints: [2, 7]}, 'nodes[7]'],
+  ['a mesh with more joints than its skin', {jointIndices: [5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]}, 'skins[1] does not have'],
+  // accessor 4 has 3 times, and accessor 7 has 9 values, because it is for CUBICSPLINE
+  ['an animation with too few values', {animations: [{channels: [{sampler: 0, target: {node: 2, path: 'translation'}}], samplers: [{input: 4, output: 7}]}]}, 'different numbers'],
+])('%s returns null with the reason', async (_, change, reason) => {
+  const pack = await loadSkinned(change);
+  expect(pack).toBeNull();
+  expect(lastWarning()).toContain(reason);
 });

@@ -1,10 +1,11 @@
 import {AssetPack, type AssetImage} from '../asset/AssetPack.ts';
 import {warn} from '../log.ts';
 import {AccessorReader} from './AccessorReader.ts';
+import {AnimationReader} from './AnimationReader.ts';
 import {parseContainer, type GltfContainer} from './container.ts';
 import {MaterialReader} from './MaterialReader.ts';
 import {MeshReader} from './MeshReader.ts';
-import {readNodes} from './readNodes.ts';
+import {SceneReader} from './SceneReader.ts';
 import {at, type Gltf, type GltfImage} from './types.ts';
 
 type GltfLoadOptions = {
@@ -43,12 +44,13 @@ const assertSupported = ({extensionsRequired = []}: Gltf): void => {
 };
 
 /** Names of what the file has but is not drawn */
-const findIgnored = ({animations, skins, meshes = [], materials = [], extensionsUsed = []}: Gltf): string[] => {
+const findIgnored = ({animations = [], meshes = [], materials = [], extensionsUsed = []}: Gltf): string[] => {
   const primitives = meshes.flatMap((mesh) => mesh.primitives);
   const textureNames = ['normalTexture', 'occlusionTexture', 'emissiveTexture'];
   return [
-    ...(animations?.length ? ['animations'] : []),
-    ...(skins?.length ? ['skins'] : []),
+    ...(animations.some(({samplers}) => samplers.some(({interpolation}) => interpolation === 'CUBICSPLINE'))
+      ? ['CUBICSPLINE (animated linearly instead)'] : []),
+    ...(primitives.some(({attributes}) => 'JOINTS_1' in attributes) ? ['more than 4 joints for a vertex'] : []),
     ...(primitives.some(({targets}) => targets?.length) ? ['morph targets'] : []),
     ...(primitives.some(({attributes}) => 'COLOR_0' in attributes) ? ['vertex colors'] : []),
     ...textureNames.filter((name) => materials.some((material) => name in material)),
@@ -137,8 +139,11 @@ class GltfLoader {
     }));
 
     const materials = new MaterialReader(gltf, images);
-    const meshes = new MeshReader(gltf, new AccessorReader(gltf, buffers), materials);
-    return {pack: new AssetPack(readNodes(gltf, meshes)), ignored: findIgnored(gltf)};
+    const accessors = new AccessorReader(gltf, buffers);
+    const scene = new SceneReader(gltf, accessors, new MeshReader(gltf, accessors, materials));
+    const roots = scene.read();
+    const animations = new AnimationReader(gltf, accessors, scene.nodes).readAll();
+    return {pack: new AssetPack(roots, animations), ignored: findIgnored(gltf)};
   }
 }
 

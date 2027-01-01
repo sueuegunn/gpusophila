@@ -6,6 +6,8 @@ const InstanceStruct = defineStruct('Instance', {
   normalMatrix: 'mat3x3f',
   baseColor: 'vec4f',
   alphaCutoff: 'f32',
+  // a whole number, but all the data is written as floats
+  firstBone: 'f32',
 });
 
 export {InstanceStruct};

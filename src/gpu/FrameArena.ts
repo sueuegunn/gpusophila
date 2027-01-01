@@ -1,14 +1,13 @@
 type Chunk = {
   readonly buffer: GPUBuffer;
-  readonly bindGroup: GPUBindGroup;
   readonly data: Float32Array<ArrayBuffer>;
+  readonly slots: number;
   used: number;
 };
 
 type FrameArenaOptions = {
   readonly label: string;
   readonly usage: GPUBufferUsageFlags;
-  readonly layout: GPUBindGroupLayout;
   /** Bytes from one slot to the next */
   readonly byteStride: number;
   /** Bytes visible from a shader at once. The whole buffer by default. */
@@ -17,55 +16,67 @@ type FrameArenaOptions = {
 };
 
 /**
- * Hands out a new slot for every write within a frame, so that a write never changes what was drawn before. \
+ * Hands out new slots for every write within a frame, so that a write never changes what was drawn before. \
  * Everything is sent to the GPU at once by `flush()`, and the buffers are reused in the next frame.
  */
 class FrameArena {
-  readonly layout: GPUBindGroupLayout;
   private readonly device: GPUDevice;
   private readonly options: FrameArenaOptions;
   private readonly chunks: Chunk[];
-  private chunkIndex: number;
+  private _chunkIndex: number;
 
   constructor(device: GPUDevice, options: FrameArenaOptions) {
     this.device = device;
     this.options = options;
-    this.layout = options.layout;
     this.chunks = [];
-    this.chunkIndex = 0;
+    this._chunkIndex = 0;
   }
 
-  /** The chunk that has the slot returned by the last `allocate()` */
-  get current(): Chunk {
-    return this.chunks[this.chunkIndex];
+  /** Index of the chunk that has the slots returned by the last `allocate()` */
+  get chunkIndex(): number {
+    return this._chunkIndex;
+  }
+
+  /** Data of the chunk that has the slots returned by the last `allocate()` */
+  get data(): Float32Array<ArrayBuffer> {
+    return this.chunks[this._chunkIndex].data;
   }
 
   /** Whether the next `allocate()` moves to another chunk */
   get isFull(): boolean {
-    return this.chunkIndex < this.chunks.length && this.current.used >= this.options.slotsPerChunk;
+    return this._chunkIndex < this.chunks.length && !this.hasRoom(1);
   }
 
-  /** Returns the index of a new slot in `current`, which may have moved to another chunk */
-  allocate(): number {
-    if (this.isFull) {
-      this.chunkIndex++;
+  /** Returns the index of the first of new consecutive slots, which may be in another chunk than before */
+  allocate(count = 1): number {
+    while (this._chunkIndex < this.chunks.length && !this.hasRoom(count)) {
+      this._chunkIndex++;
     }
-    if (this.chunkIndex >= this.chunks.length) {
-      this.chunks.push(this.createChunk());
+    if (this._chunkIndex >= this.chunks.length) {
+      this.chunks.push(this.createChunk(Math.max(this.options.slotsPerChunk, count)));
     }
-    return this.current.used++;
+    const chunk = this.chunks[this._chunkIndex];
+    const first = chunk.used;
+    chunk.used += count;
+    return first;
   }
 
-  private createChunk(): Chunk {
-    const {label, usage, layout, byteStride, bindingSize, slotsPerChunk} = this.options;
-    const size = byteStride * slotsPerChunk;
+  private hasRoom(count: number): boolean {
+    const {used, slots} = this.chunks[this._chunkIndex];
+    return used + count <= slots;
+  }
+
+  private createChunk(slots: number): Chunk {
+    const {label, usage, byteStride} = this.options;
+    const size = byteStride * slots;
     const buffer = this.device.createBuffer({label, size, usage: usage | GPUBufferUsage.COPY_DST});
-    const bindGroup = this.device.createBindGroup({
-      label,
-      layout,
-      entries: [{binding: 0, resource: {buffer, size: bindingSize ?? size}}],
-    });
-    return {buffer, bindGroup, data: new Float32Array(size / 4), used: 0};
+    return {buffer, data: new Float32Array(size / 4), slots, used: 0};
+  }
+
+  /** What a bind group needs to show a chunk to a shader */
+  getBinding(chunkIndex: number): GPUBufferBinding {
+    const {buffer} = this.chunks[chunkIndex];
+    return {buffer, size: this.options.bindingSize ?? buffer.size};
   }
 
   flush(): void {
@@ -80,7 +91,7 @@ class FrameArena {
     for (const chunk of this.chunks) {
       chunk.used = 0;
     }
-    this.chunkIndex = 0;
+    this._chunkIndex = 0;
   }
 
   dispose(): void {
@@ -88,7 +99,7 @@ class FrameArena {
       buffer.destroy();
     }
     this.chunks.length = 0;
-    this.chunkIndex = 0;
+    this._chunkIndex = 0;
   }
 }
 

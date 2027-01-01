@@ -48,6 +48,7 @@ const createFakeGpu = (options: GpuOptions = {}) => {
     },
     createBuffer: record('createBuffer', (descriptor) => ({
       descriptor,
+      size: descriptor.size,
       getMappedRange: () => new ArrayBuffer(descriptor.size),
       unmap: () => {},
       destroy: record('buffer.destroy'),

@@ -16,7 +16,7 @@ const COMPONENT_TYPES: Readonly<Record<number, ComponentType>> = {
   5126: {byteSize: 4, max: 1, read: (view, offset) => view.getFloat32(offset, true)},
 };
 
-const COMPONENT_COUNTS: Readonly<Record<string, number>> = {SCALAR: 1, VEC2: 2, VEC3: 3, VEC4: 4};
+const COMPONENT_COUNTS: Readonly<Record<string, number>> = {SCALAR: 1, VEC2: 2, VEC3: 3, VEC4: 4, MAT4: 16};
 
 type Layout = {
   readonly bufferView: GltfIndex;
@@ -58,6 +58,9 @@ class AccessorReader {
       ? new Float64Array(count * components)
       : this.readLayout({bufferView, byteOffset, type, count, components});
     this.applySparse(accessor, type, components, values);
+    if (!values.every(Number.isFinite)) {
+      throw new Error(`accessors[${index}] has a value that is not a number`);
+    }
     return accessor.normalized ? values.map((value) => Math.max(value / type.max, -1)) : values;
   }
 

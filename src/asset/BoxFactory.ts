@@ -47,6 +47,7 @@ class BoxFactory {
       positions: toFloatBuffer(positions),
       normals: toFloatBuffer(normals),
       uvs: toFloatBuffer(uvs),
+      skinning: null,
       indices: toIndices(indices, positions.length / 3),
       material: {baseColor: color, baseColorTexture: null, alphaMode: 'opaque', alphaCutoff: 0, doubleSided: false},
     } as const;

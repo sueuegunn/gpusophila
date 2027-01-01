@@ -1,11 +1,12 @@
 import {Matrix3, Matrix4} from 'mathue';
-import type {AssetMaterial, AssetPrimitive} from '../asset/AssetPack.ts';
-import type {ModelInstance} from '../asset/ModelInstance.ts';
+import type {AssetPrimitive} from '../asset/AssetPack.ts';
+import type {ModelInstance, Renderable} from '../asset/ModelInstance.ts';
 import {writeColor, type ColorMode} from '../gpu/colorMode.ts';
 import type {Gpu} from '../gpu/Gpu.ts';
 import {InstanceStruct} from '../gpu/InstanceStruct.ts';
 import type {Pass} from '../gpu/Pass.ts';
 import {fail} from '../log.ts';
+import {writeBones} from './bones.ts';
 import {StandardPipelines} from './StandardPipelines.ts';
 
 const INSTANCE_FLOATS = InstanceStruct.byteSize / 4;
@@ -16,7 +17,7 @@ const normalMatrix = Matrix3.identity();
 
 /** Calculates `modelMatrix`, and returns whether it is mirrored */
 const updateModelMatrix = (instance: ModelInstance, renderableIndex: number): boolean => {
-  const {pose} = instance.renderables[renderableIndex];
+  const {pose, skin} = instance.renderables[renderableIndex];
   instance.transform.multiplyTo(modelMatrix.setIdentity()).multiply(pose.matrix);
 
   // the sign of the determinant of the upper left 3x3
@@ -29,11 +30,15 @@ const updateModelMatrix = (instance: ModelInstance, renderableIndex: number): bo
   if (Number.isNaN(determinant + e[12] + e[13] + e[14])) {
     fail('standard.draw(): the transform of an instance or its node has a value that is not a number.');
   }
+  if (skin) {
+    // the bones already include the nodes
+    instance.transform.multiplyTo(modelMatrix.setIdentity());
+  }
   return determinant < 0;
 };
 
 /** Writes the record of one individual from `modelMatrix` */
-const writeInstance = (out: Float32Array, offset: number, material: AssetMaterial, colorMode: ColorMode): void => {
+const writeInstance = (out: Float32Array, offset: number, {primitive: {material}, skin}: Renderable, colorMode: ColorMode): void => {
   const {offsets} = InstanceStruct;
   out.set(modelMatrix.elements, offset + offsets.model);
 
@@ -49,6 +54,7 @@ const writeInstance = (out: Float32Array, offset: number, material: AssetMateria
   }
   writeColor(out, offset + offsets.baseColor, material.baseColor, colorMode);
   out[offset + offsets.alphaCutoff] = material.alphaCutoff;
+  out[offset + offsets.firstBone] = skin ? skin.firstBone : 0;
 };
 
 /** Returns the end of the consecutive instances that share a pack with instances[start] */
@@ -88,6 +94,7 @@ class StandardRenderer {
 
     for (const instance of instances) {
       instance.updatePose();
+      writeBones(this.gpu.frameData.bones, instance);
     }
     this.drawSolids(pass, pass.encoder, instances);
     this.drawBlends(pass, pass.encoder, instances);
@@ -155,17 +162,21 @@ class StandardRenderer {
 
   private bindPrimitive(pass: Pass, encoder: GPURenderPassEncoder, primitive: AssetPrimitive): void {
     const {resources} = this.gpu;
-    const {positions, normals, uvs, indices, material} = primitive;
+    const {positions, normals, uvs, skinning, indices, material} = primitive;
     encoder.setVertexBuffer(0, resources.getBuffer(positions));
     encoder.setVertexBuffer(1, resources.getBuffer(normals));
     encoder.setVertexBuffer(2, resources.getBuffer(uvs));
+    if (skinning) {
+      encoder.setVertexBuffer(3, resources.getBuffer(skinning.joints));
+      encoder.setVertexBuffer(4, resources.getBuffer(skinning.weights));
+    }
     encoder.setIndexBuffer(resources.getBuffer(indices.buffer), indices.format);
     encoder.setBindGroup(2, resources.textures.getBindGroup(material.baseColorTexture, pass.colorMode));
   }
 
   /**
    * Draws as many instances as one draw call can, and returns the index of the next one. \
-   * They must be in the same chunk, and have the same winding.
+   * They and their bones must be in the same chunks, and have the same winding.
    */
   private drawRun(
     pass: Pass,
@@ -175,26 +186,27 @@ class StandardRenderer {
     end: number,
     renderableIndex: number,
   ): number {
-    const {instanceArena} = this.gpu;
-    const {primitive} = instances[start].renderables[renderableIndex];
-    const {material, indices} = primitive;
+    const {instances: arena, instanceBindGroups, skinnedBindGroups} = this.gpu.frameData;
+    const renderable = instances[start].renderables[renderableIndex];
+    const {primitive: {material, indices}, skin} = renderable;
 
     const isMirrored = updateModelMatrix(instances[start], renderableIndex);
-    const first = instanceArena.allocate();
-    const {data, bindGroup} = instanceArena.current;
-    writeInstance(data, first * INSTANCE_FLOATS, material, pass.colorMode);
+    const first = arena.allocate();
+    const {data, chunkIndex} = arena;
+    writeInstance(data, first * INSTANCE_FLOATS, renderable, pass.colorMode);
 
     let next = start + 1;
     while (
-      next < end && !instanceArena.isFull &&
+      next < end && !arena.isFull &&
+      instances[next].renderables[renderableIndex].skin?.boneChunk === skin?.boneChunk &&
       updateModelMatrix(instances[next], renderableIndex) === isMirrored
     ) {
-      writeInstance(data, instanceArena.allocate() * INSTANCE_FLOATS, material, pass.colorMode);
+      writeInstance(data, arena.allocate() * INSTANCE_FLOATS, instances[next].renderables[renderableIndex], pass.colorMode);
       next++;
     }
 
-    encoder.setPipeline(this.pipelines.get(pass, material, isMirrored));
-    encoder.setBindGroup(1, bindGroup);
+    encoder.setPipeline(this.pipelines.get(pass, material, isMirrored, skin !== null));
+    encoder.setBindGroup(1, skin ? skinnedBindGroups.get(chunkIndex, skin.boneChunk) : instanceBindGroups.get(chunkIndex));
     encoder.drawIndexed(indices.count, next - start, 0, 0, first);
     return next;
   }

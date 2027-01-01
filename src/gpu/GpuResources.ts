@@ -44,8 +44,8 @@ class GpuResources {
 
   release(pack: AssetPack): void {
     this.released.add(pack);
-    for (const {positions, normals, uvs, indices, material} of pack.primitives) {
-      for (const asset of [positions, normals, uvs, indices.buffer]) {
+    for (const {positions, normals, uvs, skinning, indices, material} of pack.primitives) {
+      for (const asset of [positions, normals, uvs, indices.buffer, ...(skinning ? [skinning.joints, skinning.weights] : [])]) {
         this.retire(this.buffers.get(asset));
         this.buffers.delete(asset);
       }

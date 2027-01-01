@@ -108,11 +108,10 @@ class Frame {
   }
 
   private bindUniforms(encoder: GPURenderPassEncoder): void {
-    const {passArena} = this.gpu;
-    const byteOffset = passArena.allocate() * PASS_BYTE_STRIDE;
-    const {data, bindGroup} = passArena.current;
-    data.set(uniforms, byteOffset / 4);
-    encoder.setBindGroup(0, bindGroup, [byteOffset]);
+    const {passes, passBindGroups} = this.gpu.frameData;
+    const byteOffset = passes.allocate() * PASS_BYTE_STRIDE;
+    passes.data.set(uniforms, byteOffset / 4);
+    encoder.setBindGroup(0, passBindGroups.get(passes.chunkIndex), [byteOffset]);
   }
 
   submit(): void {

@@ -39,6 +39,27 @@ type GltfNode = {
   readonly rotation?: readonly [number, number, number, number];
   readonly scale?: readonly [number, number, number];
   readonly mesh?: GltfIndex;
+  /** Index of `skins`, and not of `nodes` */
+  readonly skin?: GltfIndex;
+};
+
+type GltfSkin = {
+  /** Indexes of `nodes` */
+  readonly joints: readonly GltfIndex[];
+  readonly inverseBindMatrices?: GltfIndex;
+};
+
+type GltfAnimation = {
+  readonly name?: string;
+  readonly channels: readonly {
+    readonly sampler: GltfIndex;
+    readonly target: {readonly node?: GltfIndex; readonly path: string};
+  }[];
+  readonly samplers: readonly {
+    readonly input: GltfIndex;
+    readonly output: GltfIndex;
+    readonly interpolation?: 'LINEAR' | 'STEP' | 'CUBICSPLINE';
+  }[];
 };
 
 type GltfTextureInfo = {
@@ -82,8 +103,8 @@ type Gltf = {
   readonly accessors?: readonly GltfAccessor[];
   readonly bufferViews?: readonly GltfBufferView[];
   readonly buffers?: readonly {readonly uri?: string; readonly byteLength: number}[];
-  readonly animations?: readonly unknown[];
-  readonly skins?: readonly unknown[];
+  readonly animations?: readonly GltfAnimation[];
+  readonly skins?: readonly GltfSkin[];
   readonly extensionsUsed?: readonly string[];
   readonly extensionsRequired?: readonly string[];
 };
@@ -101,6 +122,7 @@ export {at};
 export type {
   Gltf,
   GltfAccessor,
+  GltfAnimation,
   GltfBufferView,
   GltfImage,
   GltfIndex,

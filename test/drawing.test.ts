@@ -1,5 +1,5 @@
 import {expect, spyOn, test} from 'bun:test';
-import {Vector3} from 'mathue';
+import {Matrix4, Vector3} from 'mathue';
 import {BoxFactory, Color, DirectionalLight, Gpu, PerspectiveCamera, StandardRenderer, Transform} from '../src/index.ts';
 import {AssetPack, type AssetPrimitive} from '../src/asset/AssetPack.ts';
 import {InstanceStruct} from '../src/gpu/InstanceStruct.ts';
@@ -136,6 +136,52 @@ test('an image is uploaded once with its mipmaps, and destroyed by release()', (
   expect(descriptor.mipLevelCount).toBe(4);
   fake.gpu.release(pack);
   expect(fake.callsOf('texture.destroy')).toHaveLength(1);
+});
+
+/** A box that follows `jointCount` joints, the first of which is at x = 1 */
+const createSkinnedPack = (pack: AssetPack, jointCount: number): AssetPack => {
+  const [solid] = pack.primitives;
+  const buffer = {data: new Uint8Array(24 * 16)};
+  const primitive = {...solid, skinning: {joints: buffer, weights: buffer, jointCount}};
+  const joints = Array.from({length: jointCount}, () => ({transform: new Transform(new Vector3(1, 0, 0)), children: []}));
+  const skin = {joints, inverseBindMatrices: joints.map(() => Matrix4.identity())};
+  return new AssetPack([{transform: new Transform(), mesh: {primitives: [primitive, primitive]}, skin, children: []}, ...joints]);
+};
+
+test('the primitives of an instance share its bones, and a draw is split where their buffer is full', () => {
+  const fake = setup();
+  const pack = createSkinnedPack(fake.pack, 3000);
+  const instances = [1, 2, 3].map(() => pack.instantiate());
+  instances.forEach((instance, i) => {
+    // before the first draw
+    instance.skins[0].joints[0].transform.position.x = i + 1;
+  });
+  const frame = fake.gpu.beginFrame();
+  const pass = frame.beginPass(fake.passOptions);
+  fake.standard.draw(pass, instances);
+  pass.end();
+  frame.submit();
+
+  // a buffer has room for the bones of 2 instances
+  expect(fake.callsOf('drawIndexed').map(([, count, , , first]) => [first, count])).toEqual([[0, 2], [2, 1], [3, 2], [5, 1]]);
+  const sent = fake.callsOf('writeBuffer').filter(([buffer]) => buffer.descriptor.label === 'gpusophila bones');
+  expect(sent.map(([, , data]) => data.length / 16)).toEqual([6000, 3000]);
+  expect([sent[0][2][12], sent[0][2][3000 * 16 + 12], sent[1][2][12]]).toEqual([1, 2, 3]);
+  expect(fake.callsOf('createRenderPipeline').map(([{vertex}]) => [vertex.entryPoint, vertex.buffers.length])).toEqual([['skinnedVertexMain', 5]]);
+});
+
+test('a skin with more joints than a buffer usually has is drawn', () => {
+  const fake = setup();
+  const instance = createSkinnedPack(fake.pack, 10000).instantiate();
+  for (let i = 0; i < 2; i++) {
+    const frame = fake.gpu.beginFrame();
+    const pass = frame.beginPass(fake.passOptions);
+    fake.standard.draw(pass, [instance]);
+    pass.end();
+    frame.submit();
+  }
+  const created = fake.callsOf('createBuffer').filter(([{label}]) => label === 'gpusophila bones');
+  expect(created.map(([{size}]) => size)).toEqual([10000 * 64]);
 });
 
 test('the canvas follows its displayed size, and its textures are recreated only then', () => {

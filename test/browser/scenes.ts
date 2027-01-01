@@ -1,5 +1,5 @@
 // Runs in Chrome by `bun run check:browser`. Draws each scene, and sends the colors of its pixels to the script.
-import {Vector3} from 'mathue';
+import {Matrix4, Vector3} from 'mathue';
 import {
   BoxFactory, Color, DirectionalLight, GltfLoader, Gpu, PerspectiveCamera, StandardRenderer, Transform,
   type CanvasTarget, type ColorMode,
@@ -145,6 +145,7 @@ const createSquare = (material: Partial<AssetMaterial>): AssetPack => {
     positions: toFloatBuffer([-half, -half, 0, half, -half, 0, half, half, 0, -half, half, 0]),
     normals: toFloatBuffer([0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1]),
     uvs: toFloatBuffer([0, 1, 1, 1, 1, 0, 0, 0]),
+    skinning: null,
     indices: toIndices([0, 1, 2, 0, 2, 3], 4),
     material: {baseColor: WHITE, baseColorTexture: null, alphaMode: 'opaque', alphaCutoff: 0.5, doubleSided: false, ...material},
   } as const;
@@ -223,6 +224,40 @@ const checkAlpha = async (gpu: Gpu, standard: StandardRenderer): Promise<void> =
   );
 };
 
+/** Two squares at the same place, which two joints make smaller and move to the left and to the right */
+const checkSkin = (gpu: Gpu, standard: StandardRenderer): void => {
+  const mesh = {primitives: [0, 1].map((joint) => {
+    const [primitive] = createSquare({baseColor: hex(joint === 0 ? '#ff0000' : '#00ff00')}).primitives;
+    return {...primitive, skinning: {
+      joints: toFloatBuffer(Array.from({length: 16}, (_, i) => i % 4 === 0 ? joint : 0)),
+      weights: toFloatBuffer(Array.from({length: 16}, (_, i) => i % 4 === 0 ? 1 : 0)),
+      jointCount: 2,
+    }};
+  })};
+  const half = new Vector3(0.5, 0.5, 0.5);
+  const joints = [-1, 1].map((x) => ({transform: new Transform(new Vector3(x, 0, 0), undefined, half), children: []}));
+  const skin = {joints, inverseBindMatrices: joints.map(() => Matrix4.identity())};
+  // the node of a mesh that has a skin must not move it
+  const node = {transform: new Transform(new Vector3(50, 0, 0)), mesh, skin, children: []};
+  const pack = new AssetPack([node, ...joints]);
+  // another instance first, so that the bones do not start at 0
+  const instances = [pack.instantiate(), pack.instantiate()];
+  instances[0].transform.position.set(0, 100, 0);
+
+  const target = createTarget(gpu, 4);
+  const frame = gpu.beginFrame();
+  const pass = frame.beginPass({target, camera: front, light: sun, ambient: BLACK, clear: BLACK});
+  standard.draw(pass, instances);
+  pass.end();
+  frame.submit();
+  // the view is 4.14 high and 6.21 wide, and each square is 2.07 wide
+  checks.push({
+    name: 'joints move the vertices, and not the node of the mesh',
+    actual: readColors(target, [[0.34, 0.5], [0.66, 0.5], [0.5, 0.9], [0.1, 0.5]]),
+    expected: ['#ff0000', '#00ff00', '#000000', '#000000'],
+  });
+};
+
 const checkFox = async (gpu: Gpu, standard: StandardRenderer): Promise<void> => {
   const pack = await GltfLoader.load('/Fox.gltf');
   if (!pack) {
@@ -234,14 +269,40 @@ const checkFox = async (gpu: Gpu, standard: StandardRenderer): Promise<void> => 
     position: new Vector3(200, 40, 0), target: new Vector3(0, 40, 0), up: new Vector3(0, 1, 0),
     verticalFov: Math.PI / 4, near: 1, far: 1000,
   });
-  const frame = gpu.beginFrame();
-  const pass = frame.beginPass({target, camera, light: noSun, ambient: WHITE, clear: BLACK});
-  standard.draw(pass, [pack.instantiate()]);
-  pass.end();
-  frame.submit();
-  const [body, corner] = readColors(target, [[0.5, 0.45], [0.02, 0.02]]);
+  const fox = pack.instantiate();
+  /** Draws the fox, and returns colors on a grid */
+  const read = (points: Point[]): string[] => {
+    const frame = gpu.beginFrame();
+    const pass = frame.beginPass({target, camera, light: noSun, ambient: WHITE, clear: BLACK});
+    standard.draw(pass, [fox]);
+    pass.end();
+    frame.submit();
+    return readColors(target, points);
+  };
+  const grid = Array.from({length: 2400}, (_, i): Point => [(i % 60 + 0.5) / 60, (Math.floor(i / 60) + 0.5) / 40]);
+  const countDifferences = (a: string[], b: string[]): number => a.filter((color, i) => color !== b[i]).length;
+
+  const [body, corner] = read([[0.5, 0.45], [0.02, 0.02]]);
   const [r, g, b] = [1, 3, 5].map((start) => parseInt(body.slice(start, start + 2), 16));
   checks.push({name: `the body of the fox is orange (${body})`, actual: [r > 150 && r > g && g > b, corner], expected: [true, '#000000']});
+
+  const rest = read(grid);
+  const silhouette = (colors: string[]): number => colors.filter((color) => color !== '#000000').length;
+  fox.applyAnimation('Run', 0);
+  const start = read(grid);
+  fox.applyAnimation('Run', pack.getAnimationDuration('Run') / 2);
+  const middle = read(grid);
+  fox.applyAnimation('Run', 0);
+  checks.push({
+    name: `the fox runs (pixels: ${silhouette(rest)}, ${silhouette(start)}, ${silhouette(middle)})`,
+    actual: [
+      countDifferences(start, middle) > 50,
+      countDifferences(start, read(grid)),
+      // a broken skin scatters or shrinks the body
+      [start, middle].every((colors) => Math.abs(silhouette(colors) / silhouette(rest) - 1) < 0.3),
+    ],
+    expected: [true, 0, true],
+  });
 };
 
 const checkCanvasSize = (gpu: Gpu): void => {
@@ -274,6 +335,7 @@ const main = async (): Promise<void> => {
   checkManyInstances(gpu, standard);
   await checkTexture(gpu, standard);
   await checkAlpha(gpu, standard);
+  checkSkin(gpu, standard);
   await checkFox(gpu, standard);
   checkCanvasSize(gpu);
   // errors of WebGPU arrive later

@@ -2,8 +2,7 @@ import type {AssetPack} from '../asset/AssetPack.ts';
 import {fail, warn} from '../log.ts';
 import {CanvasTarget, type CanvasTargetOptions} from './CanvasTarget.ts';
 import {Frame} from './Frame.ts';
-import type {FrameArena} from './FrameArena.ts';
-import {createInstanceArena, createPassArena} from './frameData.ts';
+import {FrameData} from './FrameData.ts';
 import {GpuResources} from './GpuResources.ts';
 import {RegionClearer} from './RegionClearer.ts';
 
@@ -20,9 +19,7 @@ type GpuRequestOptions = GpuOptions & {
 class Gpu {
   readonly device: GPUDevice;
   /** @internal */
-  readonly passArena: FrameArena;
-  /** @internal */
-  readonly instanceArena: FrameArena;
+  readonly frameData: FrameData;
   /** @internal */
   readonly resources: GpuResources;
   /** @internal */
@@ -42,10 +39,9 @@ class Gpu {
     this._isLost = false;
     this._isDisposed = false;
 
-    this.passArena = createPassArena(device);
-    this.instanceArena = createInstanceArena(device);
+    this.frameData = new FrameData(device);
     this.resources = new GpuResources(device);
-    this.regionClearer = new RegionClearer(device, this.passArena.layout);
+    this.regionClearer = new RegionClearer(device, this.frameData.passBindGroups.layout);
 
     void this.watchLoss(onLost);
   }
@@ -135,8 +131,7 @@ class Gpu {
     }
     this._isDisposed = true;
     this.resources.dispose();
-    this.passArena.dispose();
-    this.instanceArena.dispose();
+    this.frameData.dispose();
     if (this.ownsDevice) {
       this.device.destroy();
     }
@@ -150,12 +145,10 @@ class Gpu {
   /** @internal Sends the commands, or discards the frame if `null` */
   finishFrame(encoder: GPUCommandEncoder | null): void {
     if (encoder && !this._isLost) {
-      this.passArena.flush();
-      this.instanceArena.flush();
+      this.frameData.flush();
       this.device.queue.submit([encoder.finish()]);
     }
-    this.passArena.reset();
-    this.instanceArena.reset();
+    this.frameData.reset();
     this.resources.destroyRetired();
     this.frame = null;
   }
