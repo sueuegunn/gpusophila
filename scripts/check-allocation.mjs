@@ -1,0 +1,116 @@
+// Measures the bytes that StandardRenderer.draw() allocates per call once optimized by V8, the engine of Chrome.
+// Run `bun run build` first, then `bun run check:alloc`. Bun can not run this because its engine is not V8.
+import {Vector3} from 'mathue';
+import {BoxFactory, Color, DirectionalLight, Gpu, PerspectiveCamera, StandardRenderer} from '../dist/index.js';
+
+const DRAWS = 100;
+const INSTANCES = 50;
+const WARMUP_FRAMES = 80;
+const MEASURED_FRAMES = 10;
+const MAX_ATTEMPTS = 6;
+const MAX_BYTES_PER_DRAW = 8;
+
+if (typeof gc !== 'function') {
+  throw new Error('Run with node --expose-gc');
+}
+
+const define = (target, name, value) => Object.defineProperty(target, name, {value, configurable: true});
+const flags = new Proxy({}, {get: () => 0});
+define(globalThis, 'GPUBufferUsage', flags);
+define(globalThis, 'GPUTextureUsage', flags);
+define(globalThis, 'GPUShaderStage', flags);
+define(globalThis, 'navigator', {gpu: {getPreferredCanvasFormat: () => 'bgra8unorm'}});
+
+// A device that does nothing. Each method has its own function, because what they receive is different.
+const nothing = (...names) => Object.fromEntries(names.map((name) => [name, () => {}]));
+const objects = (...names) => Object.fromEntries(names.map((name) => [name, () => ({})]));
+const texture = {createView: () => ({}), destroy() {}};
+const passEncoder = nothing(
+  'setViewport', 'setScissorRect', 'setBindGroup', 'setPipeline', 'setVertexBuffer', 'setIndexBuffer',
+  'draw', 'drawIndexed', 'end',
+);
+const device = {
+  ...objects('createBindGroupLayout', 'createBindGroup', 'createPipelineLayout', 'createShaderModule', 'createRenderPipeline'),
+  limits: {maxTextureDimension2D: 8192},
+  lost: new Promise(() => {}),
+  queue: nothing('submit', 'writeBuffer'),
+  createTexture: () => texture,
+  createBuffer: ({size}) => ({getMappedRange: () => new ArrayBuffer(size), unmap() {}, destroy() {}}),
+  createCommandEncoder: () => ({beginRenderPass: () => passEncoder, finish: () => ({})}),
+};
+const canvas = {
+  width: 100,
+  height: 100,
+  getContext: () => ({configure() {}, unconfigure() {}, getCurrentTexture: () => texture}),
+};
+
+const gpu = Gpu.create(device);
+const standard = new StandardRenderer(gpu);
+const white = Color.linear(1, 1, 1);
+const passOptions = {
+  target: gpu.createCanvasTarget(canvas),
+  camera: new PerspectiveCamera({
+    position: new Vector3(0, 0, 5), target: Vector3.zero(), up: new Vector3(0, 1, 0), verticalFov: 1, near: 0.1, far: 10,
+  }),
+  light: new DirectionalLight({direction: new Vector3(0, -1, 0), color: white}),
+};
+const pack = BoxFactory.create({size: Vector3.one(), color: white});
+const instances = Array.from({length: INSTANCES}, (_, index) => {
+  const instance = pack.instantiate();
+  // not whole numbers, and both windings
+  instance.transform.position.set(index + 0.1, 0.2, 0.3);
+  instance.transform.scale.set(index % 10 === 0 ? -1.5 : 1.5, 1, 1);
+  return instance;
+});
+
+const drawAll = (pass) => {
+  for (let i = 0; i < DRAWS; i++) {
+    standard.draw(pass, instances);
+  }
+};
+
+/** Bytes allocated by the draws of one frame, without those of beginning and submitting it */
+const measureFrame = () => {
+  const frame = gpu.beginFrame();
+  const pass = frame.beginPass(passOptions);
+  gc();
+  const before = process.memoryUsage().heapUsed;
+  drawAll(pass);
+  const bytes = process.memoryUsage().heapUsed - before;
+  pass.end();
+  frame.submit();
+  return bytes;
+};
+
+const warmUp = () => {
+  for (let i = 0; i < WARMUP_FRAMES; i++) {
+    const frame = gpu.beginFrame();
+    const pass = frame.beginPass(passOptions);
+    drawAll(pass);
+    pass.end();
+    frame.submit();
+  }
+};
+
+let bytes = Infinity;
+// V8 optimizes in the background at its own pace, so retry before calling it an allocation
+for (let attempt = 1; attempt <= MAX_ATTEMPTS && bytes > MAX_BYTES_PER_DRAW * DRAWS; attempt++) {
+  warmUp();
+  await new Promise((resolve) => setTimeout(resolve, 10 * attempt));
+  for (let i = 0; i < MEASURED_FRAMES; i++) {
+    const measured = measureFrame();
+    // the heap shrinks only if the GC ran while measuring, and then the number means nothing
+    if (measured >= 0) {
+      bytes = Math.min(bytes, measured);
+    }
+  }
+}
+
+const bytesPerDraw = bytes / DRAWS;
+const result = `StandardRenderer.draw() of ${INSTANCES} instances: ${bytesPerDraw.toFixed(1)} bytes/call`;
+if (bytesPerDraw > MAX_BYTES_PER_DRAW) {
+  console.error(`Allocating. ${result}`);
+  process.exitCode = 1;
+} else {
+  console.log(`No allocations. ${result}`);
+}

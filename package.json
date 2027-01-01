@@ -41,8 +41,10 @@
     "example": "bun ./examples/box/index.html",
     "test": "bun test",
     "test:cov": "bun test --coverage",
-    "check": "bun run typecheck && bun run test && bun run build && bun run check:dist",
+    "check": "bun run typecheck && bun run test && bun run build && bun run check:dist && bun run check:alloc",
     "check:dist": "bun ./dist/index.js",
+    "check:alloc": "node --expose-gc --min-semi-space-size=64 --max-semi-space-size=64 scripts/check-allocation.mjs",
+    "check:browser": "bun scripts/check-browser.ts",
     "prepublishOnly": "bun run check"
   },
   "dependencies": {
