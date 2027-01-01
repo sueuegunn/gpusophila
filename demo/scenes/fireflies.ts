@@ -1,9 +1,9 @@
 import {Vector3} from 'mathue';
 import {
   BoxFactory, Color, ComputeShader, DirectionalLight, ShaderRenderer,
-  type Frame, type Gpu, type PerspectiveCamera, type Pass, type ShadowMap,
+  type Frame, type Gpu, type PassOptions, type PerspectiveCamera, type Pass, type ShadowMap,
 } from '../../src/index.ts';
-import type {Demo, DemoContext} from '../Demo.ts';
+import type {Demo, DemoContext, Scene} from '../Demo.ts';
 import {createCamera, loadFox} from './common.ts';
 import {createBlades, createField, createGrass} from './grass.ts';
 import {loadMesh} from './mesh.ts';
@@ -55,7 +55,7 @@ const createMove = (gpu: Gpu) => ComputeShader.create(gpu, {
 });
 
 const createGlow = (gpu: Gpu) => ShaderRenderer.create(gpu, {
-  uniforms: {time: 'f32', size: 'f32', glowColor: 'color'},
+  uniforms: {time: 'f32', size: 'f32', brightness: 'f32', glowColor: 'color'},
   buffers: {fireflies: {fields: Firefly, access: 'read'}},
   alphaMode: 'add',
   vertex: `
@@ -77,7 +77,7 @@ const createGlow = (gpu: Gpu) => ShaderRenderer.create(gpu, {
       var output = gs_createOutput(surface);
       // a small white core in a wide glow
       let core = vec3f(smoothstep(0.75, 0.9, fade));
-      output.color = vec4f(gs_uniforms.glowColor.rgb * fade * fade + core, blink);
+      output.color = vec4f((gs_uniforms.glowColor.rgb * fade * fade + core) * gs_uniforms.brightness, blink);
       return output;
     }`,
 });
@@ -113,7 +113,7 @@ const MOON = {
 const [rootColor, tipColor, glowColor] = ['#3f6212', '#a3e635', '#d9f99d'].map(Color.fromHex);
 
 /** The fox and the grass in the moonlight */
-const drawWorld = (frame: Frame, time: number, {standard, screen}: DemoContext, world: World, shadow: ShadowMap): Pass => {
+const drawWorld = (frame: Frame, time: number, {standard}: DemoContext, target: PassOptions['target'], world: World, shadow: ShadowMap): Pass => {
   const {fox, ground, field, grass} = world;
   fox.applyAnimation('Survey', time % fox.pack.getAnimationDuration('Survey'));
   const uniforms = {time, wind: 0.5, rootColor, tipColor};
@@ -123,10 +123,51 @@ const drawWorld = (frame: Frame, time: number, {standard, screen}: DemoContext, 
   grass.draw(shadowPass, field, {uniforms});
   shadowPass.end();
 
-  const pass = frame.beginPass({target: screen, camera: world.camera, shadow, ...MOON});
+  const pass = frame.beginPass({target, camera: world.camera, shadow, ...MOON});
   standard.draw(pass, [fox, ground]);
   grass.draw(pass, field, {uniforms});
   return pass;
+};
+
+type Night = Pick<Scene, 'packs'> & {
+  readonly dispose: () => void;
+  /** More than 1 is brighter than the screen can show */
+  readonly draw: (frame: Frame, time: number, target: PassOptions['target'], brightness: number) => void;
+};
+
+/** Fireflies over the grass, which can be drawn to a screen or a framebuffer. Returns `null` if something could not be loaded. */
+const createNight = async (context: DemoContext, initialCount: number): Promise<Night | null> => {
+  const {gpu, controls} = context;
+  const things = await loadThings();
+  if (!things) {
+    return null;
+  }
+  const [grass, move, glow] = await Promise.all([createGrass(gpu), createMove(gpu), createGlow(gpu)]);
+  const world = {...things, grass, camera: createCamera(new Vector3(0, 110, 260), new Vector3(0, 30, 0))};
+  const getCount = controls.addSlider({label: '数', min: 0, max: MAX_COUNT, step: 100, value: initialCount});
+  const getSpeed = controls.addSlider({label: '速さ', min: 0, max: 4, step: 0.1, value: 1});
+  const getSize = controls.addSlider({label: '大きさ', min: 1, max: 12, step: 0.5, value: 4});
+  let resources: {shadow: ShadowMap; fireflies: ReturnType<typeof createFireflies>} | undefined;
+  let lastTime = 0;
+
+  return {
+    packs: things.packs,
+    dispose: () => [grass, glow, resources?.shadow, resources?.fireflies].forEach((resource) => resource?.dispose()),
+    draw: (frame, time, target, brightness) => {
+      resources ??= {shadow: gpu.createShadowMap({size: 4096}), fireflies: createFireflies(gpu)};
+      const buffers = {fireflies: resources.fireflies};
+      const count = getCount();
+      // a hidden tab stops, and its fireflies must not jump when it returns
+      const deltaTime = Math.min(time - lastTime, 0.05);
+      lastTime = time;
+      frame.compute(move, {count, uniforms: {time, deltaTime, speed: getSpeed()}, buffers});
+
+      const pass = drawWorld(frame, time, context, target, world, resources.shadow);
+      // after everything else, because light is added to what is already there
+      glow.drawCopies(pass, things.particle, {count, uniforms: {time, size: getSize(), brightness, glowColor}, buffers});
+      pass.end();
+    },
+  };
 };
 
 const firefliesDemo: Demo = {
@@ -134,38 +175,9 @@ const firefliesDemo: Demo = {
   title: 'ホタル',
   description: '位置はストレージバッファーにあり、コンピュートシェーダーが毎フレーム動かします。CPU は位置を知りません。',
   create: async (context) => {
-    const {gpu, controls} = context;
-    const things = await loadThings();
-    if (!things) {
-      return null;
-    }
-    const [grass, move, glow] = await Promise.all([createGrass(gpu), createMove(gpu), createGlow(gpu)]);
-    const world = {...things, grass, camera: createCamera(new Vector3(0, 110, 260), new Vector3(0, 30, 0))};
-    const getCount = controls.addSlider({label: '数', min: 0, max: MAX_COUNT, step: 100, value: 1500});
-    const getSpeed = controls.addSlider({label: '速さ', min: 0, max: 4, step: 0.1, value: 1});
-    const getSize = controls.addSlider({label: '大きさ', min: 1, max: 12, step: 0.5, value: 4});
-    let resources: {shadow: ShadowMap; fireflies: ReturnType<typeof createFireflies>} | undefined;
-    let lastTime = 0;
-
-    return {
-      packs: things.packs,
-      dispose: () => [grass, glow, resources?.shadow, resources?.fireflies].forEach((resource) => resource?.dispose()),
-      draw: (frame, time) => {
-        resources ??= {shadow: gpu.createShadowMap({size: 4096}), fireflies: createFireflies(gpu)};
-        const buffers = {fireflies: resources.fireflies};
-        const count = getCount();
-        // a hidden tab stops, and its fireflies must not jump when it returns
-        const deltaTime = Math.min(time - lastTime, 0.05);
-        lastTime = time;
-        frame.compute(move, {count, uniforms: {time, deltaTime, speed: getSpeed()}, buffers});
-
-        const pass = drawWorld(frame, time, context, world, resources.shadow);
-        // after everything else, because light is added to what is already there
-        glow.drawCopies(pass, things.particle, {count, uniforms: {time, size: getSize(), glowColor}, buffers});
-        pass.end();
-      },
-    };
+    const night = await createNight(context, 1500);
+    return night && {...night, draw: (frame, time) => night.draw(frame, time, context.screen, 1)};
   },
 };
 
-export {firefliesDemo};
+export {createNight, firefliesDemo};

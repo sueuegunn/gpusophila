@@ -2,6 +2,7 @@ import {Controls} from './Controls.ts';
 import type {Demo} from './Demo.ts';
 import {alphaDemo} from './scenes/alpha.ts';
 import {blendDemo} from './scenes/blend.ts';
+import {bloomDemo} from './scenes/bloom.ts';
 import {boxDemo} from './scenes/box.ts';
 import {colorModeDemo} from './scenes/colorMode.ts';
 import {crowdDemo} from './scenes/crowd.ts';
@@ -18,7 +19,7 @@ import {Stage} from './Stage.ts';
 
 // add a demo here to show its tab
 const DEMOS: readonly Demo[] = [
-  boxDemo, foxDemo, blendDemo, crowdDemo, shadowDemo, occlusionDemo, waterDemo, grassDemo, firefliesDemo, seeThroughDemo, settingsDemo, alphaDemo, colorModeDemo, viewportDemo,
+  boxDemo, foxDemo, blendDemo, crowdDemo, shadowDemo, occlusionDemo, waterDemo, grassDemo, firefliesDemo, bloomDemo, seeThroughDemo, settingsDemo, alphaDemo, colorModeDemo, viewportDemo,
 ];
 
 const find = (selector: string): HTMLElement => document.querySelector<HTMLElement>(selector)!;
