@@ -6,13 +6,17 @@ import {boxDemo} from './scenes/box.ts';
 import {colorModeDemo} from './scenes/colorMode.ts';
 import {crowdDemo} from './scenes/crowd.ts';
 import {foxDemo} from './scenes/fox.ts';
+import {grassDemo} from './scenes/grass.ts';
 import {settingsDemo} from './scenes/settings.ts';
 import {shadowDemo} from './scenes/shadow.ts';
 import {viewportDemo} from './scenes/viewport.ts';
+import {waterDemo} from './scenes/water.ts';
 import {Stage} from './Stage.ts';
 
 // add a demo here to show its tab
-const DEMOS: readonly Demo[] = [boxDemo, foxDemo, blendDemo, crowdDemo, shadowDemo, settingsDemo, alphaDemo, colorModeDemo, viewportDemo];
+const DEMOS: readonly Demo[] = [
+  boxDemo, foxDemo, blendDemo, crowdDemo, shadowDemo, waterDemo, grassDemo, settingsDemo, alphaDemo, colorModeDemo, viewportDemo,
+];
 
 const find = (selector: string): HTMLElement => document.querySelector<HTMLElement>(selector)!;
 
