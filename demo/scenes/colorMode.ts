@@ -1,8 +1,8 @@
 import {Vector3} from 'mathue';
 import {BoxFactory, Color} from '../../src/index.ts';
 import type {Demo} from '../Demo.ts';
-import {loadPanel} from './alpha.ts';
 import {BACKGROUND, UP, createCamera, createSun} from './common.ts';
+import {loadPanel} from './panel.ts';
 
 const COLOR_MODES = ['linear', 'srgbBlend', 'srgb'] as const;
 
