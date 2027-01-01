@@ -54,6 +54,7 @@ More are in [demo/scenes](../demo/scenes), one file for each feature.
 |---|---|---|
 | `Gpu` | `await Gpu.request()` or `Gpu.create(device)` | `gpu.dispose()` frees everything below too |
 | `CanvasTarget` | `gpu.createCanvasTarget(canvas)` | `target.dispose()` |
+| `ShadowMap` | `gpu.createShadowMap({size})` | `shadowMap.dispose()` |
 | `StandardRenderer` | `new StandardRenderer(gpu)` | `standard.dispose()` |
 | `AssetPack` | `await GltfLoader.load(url)` or `BoxFactory.create({size, color})` | `gpu.release(pack)` |
 | `ModelInstance` | `pack.instantiate()` | Nothing to do. It has no GPU resources. |
@@ -84,6 +85,7 @@ frame.submit();
 | `target` | Where to draw | Required |
 | `camera` | One for each pass. Its aspect ratio follows the viewport. | Required |
 | `light` | The sun. `intensity: 0` turns it off, which makes things dark. | Required |
+| `shadow` | See [Shadows](#shadows) | None |
 | `ambient` | Light that reaches every face equally | Weak white |
 | `clear` | Fills the viewport before drawing. Without it, the pass is drawn over the previous ones, or over black if it is the first of the frame. | None |
 | `viewport` | `{x, y, width, height}` in ratios from 0 to 1, from the top left | Whole target |
@@ -101,6 +103,29 @@ for (const {camera, viewport} of views) {
   pass.end();
 }
 ```
+
+## Shadows
+
+Draw the depth seen from the sun first, and give it to the passes that show shadows.
+
+```ts
+const shadow = gpu.createShadowMap({size: 2048}); // once
+
+const shadowPass = frame.beginShadowPass({target: shadow, light, center: player.transform.position, radius: 30});
+standard.draw(shadowPass, things);
+shadowPass.end();
+
+const pass = frame.beginPass({target: screen, camera, light, shadow, clear});
+standard.draw(pass, [ground, ...things]);
+pass.end();
+```
+
+- **Call `beginShadowPass()` before the passes that use it in the same frame.** Otherwise the shadows are those of the previous frame.
+- Use the same light in both, and do not change its direction in between. A different direction throws an error.
+- Shadows reach `radius` from `center`, measured across the light. Outside it, everything is lit. A pixel of the shadow map is `radius * 2 / size` long in the world, so keep the radius small for fine shadows.
+- Shadows block only the light of the sun. `ambient` remains.
+- `MASK` casts the shadow of what remains. `BLEND` casts no shadow, but receives them.
+- Every renderer shares the shadow map, so things cast shadows on each other even if different renderers draw them.
 
 ## glTF
 
@@ -145,8 +170,9 @@ Breaking these is not an error. It is only slower.
 2. **Create packs once, and instances from them.** GPU resources are made once for each pack, not for each instance.
 3. **Put nearer solid things first** if they hide many others. The GPU skips the hidden pixels.
 4. **Skip what the camera can not see.** The library draws everything you pass.
-5. **Use few passes.** Each pass has a fixed cost, and its instances are sent to the GPU again.
-6. **Limit the pixels on high-resolution screens** with `createCanvasTarget(canvas, {maxPixelRatio: 2})`, or turn MSAA off with `samples: 1`.
+5. **Draw to a shadow map only what casts shadows, and only when something moves.** The ground rarely needs to be there. The picture remains, so skip `beginShadowPass()` in frames where nothing in it moved, and keep passing `shadow`.
+6. **Use few passes.** Each pass has a fixed cost, and its instances are sent to the GPU again.
+7. **Limit the pixels on high-resolution screens** with `createCanvasTarget(canvas, {maxPixelRatio: 2})`, or turn MSAA off with `samples: 1`.
 
 The first `draw()` of a new combination of renderer and target compiles a shader, and that of a new pack sends its data and textures to the GPU, so those frames may take longer.
 
