@@ -21,6 +21,7 @@ fn vertexMain(@builtin(vertex_index) index: u32) -> Output {
 
 @fragment
 fn fragmentMain(input: Output) -> @location(0) vec4f {
+  gs_internal_measurePixel(input.worldPosition);
   return gs_internal_encodeOutput(vec4f(gs_internal_getSunlight(input.worldPosition, vec3f(0.0, 1.0, 0.0)), 1.0));
 }
 `;

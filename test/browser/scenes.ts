@@ -37,14 +37,21 @@ const createTarget = (gpu: Gpu, samples: 1 | 4, hasCssSize = true): CanvasTarget
 };
 
 /** Must be called in the same task as `frame.submit()` */
-const readColors = ({canvas}: CanvasTarget, points: readonly Point[]): string[] => {
+const copyPicture = ({canvas}: CanvasTarget): CanvasRenderingContext2D => {
   const copy = document.createElement('canvas');
   copy.width = canvas.width;
   copy.height = canvas.height;
   const context = copy.getContext('2d', {willReadFrequently: true})!;
   context.drawImage(canvas, 0, 0);
+  return context;
+};
+
+/** Must be called in the same task as `frame.submit()` */
+const readColors = (target: CanvasTarget, points: readonly Point[]): string[] => {
+  const context = copyPicture(target);
+  const {width, height} = context.canvas;
   return points.map(([x, y]) => {
-    const {data} = context.getImageData(Math.floor(x * copy.width), Math.floor(y * copy.height), 1, 1);
+    const {data} = context.getImageData(Math.floor(x * width), Math.floor(y * height), 1, 1);
     return `#${[...data.subarray(0, 3)].map((value) => value.toString(16).padStart(2, '0')).join('')}`;
   });
 };
@@ -706,6 +713,38 @@ const toPoint = (camera: Camera, x: number, y: number, z: number): Point => {
 
 const toLevel = (color: string): number => parseInt(color.slice(1, 3), 16);
 
+/** Nothing here casts a shadow on what the camera sees, so a shadow map must not change the picture */
+const checkCorners = (gpu: Gpu, standard: StandardRenderer): void => {
+  // the ground continues below the walls, as it usually does
+  const blocks = [[0, -0.5, 0, 20, 1, 20], [0, 2, -5, 20, 6, 1], [-5, 2, 0, 1, 6, 20], [0, 0, -4, 9, 2, 2]];
+  const things = blocks.map(([x, y, z, width, height, depth]) => {
+    const block = BoxFactory.create({size: new Vector3(width, height, depth), color: WHITE}).instantiate();
+    block.transform.position.set(x, y, z);
+    return block;
+  });
+  const light = new DirectionalLight({direction: new Vector3(-0.6, -1, -0.7), color: WHITE});
+  const shadow = gpu.createShadowMap();
+  const read = (samples: 1 | 4, hasShadow: boolean): Uint8ClampedArray => {
+    const target = createTarget(gpu, samples);
+    const frame = gpu.beginFrame();
+    const shadowPass = frame.beginShadowPass({target: shadow, light, center: Vector3.zero(), radius: 15});
+    standard.draw(shadowPass, things);
+    shadowPass.end();
+    const pass = frame.beginPass({target, camera: cameraAt(4, 5, 9), light, shadow: hasShadow ? shadow : undefined, ambient: BLACK});
+    standard.draw(pass, things);
+    pass.end();
+    frame.submit();
+    const {width, height} = target.canvas;
+    return copyPicture(target).getImageData(0, 0, width, height).data;
+  };
+  const darkened = ([1, 4] as const).map((samples) => {
+    const expected = read(samples, false);
+    return read(samples, true).filter((value, i) => Math.abs(value - expected[i]) > 2).length;
+  });
+  checks.push({name: 'no shadow appears where sunny surfaces meet', actual: darkened, expected: [0, 0]});
+  shadow.dispose();
+};
+
 /** Draws with occlusion and returns the colors at the points */
 const createOcclusionReader = (gpu: Gpu, standard: StandardRenderer) => {
   return (camera: Camera, things: ModelInstance[], points: readonly Point[], options: Partial<PassOptions> & {strength?: number; draw?: DrawScene} = {}): string[] => {
@@ -809,6 +848,7 @@ const main = async (): Promise<void> => {
   await checkShadow(gpu, standard);
   await checkShader(gpu, standard);
   await checkFox(gpu, standard);
+  checkCorners(gpu, standard);
   await checkOcclusion(gpu, standard);
   checkCanvasSize(gpu);
   // errors of WebGPU arrive later

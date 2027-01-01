@@ -152,6 +152,7 @@ fn gs_internal_skinnedVertexMain(
 
 const SURFACE_WGSL = /* wgsl */`
 fn gs_internal_getSurface(input: gs_internal_VertexOutput, isFront: bool) -> gs_Surface {
+  gs_internal_measurePixel(input.worldPosition);
   var surface: gs_Surface;
   surface.position = input.worldPosition;
   // the back of a double-sided surface is lit from its own side

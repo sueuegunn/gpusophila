@@ -23,6 +23,14 @@ fn gs_internal_getAmbient() -> vec3f {
   return gs_internal_pass.ambient.rgb * gs_internal_openness;
 }
 
+// Length of a pixel of the screen on the surface, in the world
+var<private> gs_internal_pixelLength: f32 = 0.0;
+
+// A fragment shader must call this before it gets the sunlight, outside of any branch
+fn gs_internal_measurePixel(position: vec3f) {
+  gs_internal_pixelLength = length(dpdx(position)) + length(dpdy(position));
+}
+
 // How much of the sun reaches a point of the world, from 0 to 1
 fn gs_internal_getVisibility(position: vec3f, normal: vec3f) -> f32 {
   if (gs_internal_pass.shadowSize == 0.0) {
@@ -33,7 +41,10 @@ fn gs_internal_getVisibility(position: vec3f, normal: vec3f) -> f32 {
   let reach = gs_internal_pass.shadowReach;
   let toSun = -gs_internal_pass.lightDirection.xyz;
   let slope = length(cross(normal, toSun));
-  let lifted = position + (normal * 1.5 * (reach + 1.0) * slope + toSun * 0.5) * gs_internal_pass.shadowPixelLength;
+  // Where two surfaces meet, the center of the pixel may be on the part of one that the other hides, which is in a shadow.
+  // So also move toward the sun by the length of some pixels of the screen, which brings it out.
+  let lifted = position + (normal * 1.5 * (reach + 1.0) * slope + toSun * 0.5) * gs_internal_pass.shadowPixelLength
+    + toSun * 2.0 * gs_internal_pixelLength;
   let clip = gs_internal_pass.shadowViewProjection * vec4f(lifted, 1.0);
   let uv = vec2f(clip.x + 1.0, 1.0 - clip.y) / 2.0;
   if (any(uv < vec2f(0.0)) || any(uv > vec2f(1.0)) || clip.z < 0.0 || clip.z > 1.0) {
