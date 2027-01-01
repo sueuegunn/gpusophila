@@ -176,6 +176,21 @@ Breaking these is not an error. It is only slower.
 
 The first `draw()` of a new combination of renderer and target compiles a shader, and that of a new pack sends its data and textures to the GPU, so those frames may take longer.
 
+## Settings of quality
+
+Players often want to choose these. All of them can change at any time, and the library has no presets, because what to give up depends on the game.
+
+| Setting | What it changes | Default |
+|---|---|---|
+| `screen.samples` | MSAA, which smooths the edges of shapes: 1 (off) or 4. WebGPU has no others. | 4 |
+| `screen.maxPixelRatio` | Resolution. Less than 1 makes the picture coarse and fast. | No limit |
+| `gpu.maxAnisotropy` | Sharpness of textures seen from the side, such as the ground: 1 (off) to 16. Textures with a `NEAREST` filter ignore it. | 1 |
+| `shadowSamples` of `beginPass()` | Softness of the edges of shadows: 1, 9 or 25 | 9 |
+| `size` of `createShadowMap()` and `radius` of `beginShadowPass()` | Fineness of shadows. To change the size, create another shadow map and dispose of the old one between frames. | 2048 |
+
+- `samples` and `maxPixelRatio` apply from the first pass of the next frame, even if you change them between passes.
+- The first frame after `samples` changes may take longer, because its shaders are compiled again.
+
 ## Canvas
 
 The canvas follows its size in CSS at the first pass of each frame. Do not set `canvas.width` and `canvas.height` yourself. Only an `OffscreenCanvas` keeps the size that you set.
