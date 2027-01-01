@@ -99,7 +99,7 @@ const readImageBytes = async (
 
 class GltfLoader {
   /**
-   * Loads the default scene of a .gltf or .glb file. \
+   * Loads the default scene of a .gltf file. \
    * Returns `null` with a warning if the file can not be read or drawn.
    */
   static async load(url: string, options: GltfLoadOptions = {}): Promise<AssetPack | null> {

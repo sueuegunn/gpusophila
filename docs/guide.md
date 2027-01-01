@@ -10,7 +10,7 @@ import {Color, DirectionalLight, GltfLoader, Gpu, PerspectiveCamera, StandardRen
 
 const main = async (): Promise<void> => {
   const gpu = await Gpu.request();
-  const foxPack = await GltfLoader.load('/fox.glb');
+  const foxPack = await GltfLoader.load('/fox.gltf');
   if (!gpu || !foxPack) {
     return; // the reason is in the console
   }
@@ -46,7 +46,7 @@ const main = async (): Promise<void> => {
 void main();
 ```
 
-More are in [demo/scenes](../demo/scenes), one file for each feature.
+More are in [demo/scenes](https://github.com/sueuegunn/gpusophila/tree/master/demo/scenes), one file for each feature.
 
 ## What you manage
 
@@ -157,11 +157,11 @@ pass.end();
 - It can not be used with a `viewport`.
 - It costs drawing the things once more, and work for each pixel of the canvas.
 
-See [demo/scenes/occlusion.ts](../demo/scenes/occlusion.ts).
+See [demo/scenes/occlusion.ts](https://github.com/sueuegunn/gpusophila/blob/master/demo/scenes/occlusion.ts).
 
 ## glTF
 
-`GltfLoader.load()` reads the default scene of a `.gltf` or `.glb` file: nodes, meshes, base colors and their textures, samplers, `doubleSided`, `alphaMode`, skins and animations. Morph targets, vertex colors and other textures are not supported yet. The console tells what was ignored.
+`GltfLoader.load()` reads the default scene of a `.gltf` file: nodes, meshes, base colors and their textures, samplers, `doubleSided`, `alphaMode`, skins and animations. Morph targets, vertex colors and other textures are not supported yet. The console tells what was ignored.
 
 ## Animation
 
@@ -181,8 +181,8 @@ fox.applyAnimation('Walk', walkSeconds);
 fox.blendAnimation('Run', runSeconds, 0.3); // 70% walk and 30% run
 ```
 
-- To change smoothly from one animation to another, raise the weight from 0 to 1 over about 0.3 seconds. [demo/scenes/fox.ts](../demo/scenes/fox.ts) also handles a change in the middle of another.
-- To mix steps of different lengths, give both the same ratio of their durations, or the feet do not match. See [demo/scenes/blend.ts](../demo/scenes/blend.ts).
+- To change smoothly from one animation to another, raise the weight from 0 to 1 over about 0.3 seconds. [demo/scenes/fox.ts](https://github.com/sueuegunn/gpusophila/blob/master/demo/scenes/fox.ts) also handles a change in the middle of another.
+- To mix steps of different lengths, give both the same ratio of their durations, or the feet do not match. See [demo/scenes/blend.ts](https://github.com/sueuegunn/gpusophila/blob/master/demo/scenes/blend.ts).
 - Each blend costs about as much as another `applyAnimation()`, so skip those whose weight is 0.
 
 ## Transparency
@@ -255,7 +255,7 @@ These are all the names that you may use. They keep their meaning in later versi
 
 `create()` throws at mistakes in WGSL, with the line in your code. It also throws at what would break in later versions: `@group` and `@binding`, `override`, `gs_Output(...)` instead of `gs_createOutput(surface)` or `gs_createColor(color)`, and your own names that begin with `gs_`.
 
-See [demo/scenes/water.ts](../demo/scenes/water.ts) and [demo/scenes/grass.ts](../demo/scenes/grass.ts).
+See [demo/scenes/water.ts](https://github.com/sueuegunn/gpusophila/blob/master/demo/scenes/water.ts) and [demo/scenes/grass.ts](https://github.com/sueuegunn/gpusophila/blob/master/demo/scenes/grass.ts).
 
 ## Framebuffers
 
@@ -309,7 +309,7 @@ ghost.draw(ghostPass, [fox], {uniforms: {priority: 200}, textures: {scene}});
 ghostPass.end();
 ```
 
-Here a fox behind the pillar is seen through it as a mesh of pixels, because its priority is higher. [demo/scenes/seeThrough.ts](../demo/scenes/seeThrough.ts) compares it with a box of a lower priority.
+Here a fox behind the pillar is seen through it as a mesh of pixels, because its priority is higher. [demo/scenes/seeThrough.ts](https://github.com/sueuegunn/gpusophila/blob/master/demo/scenes/seeThrough.ts) compares it with a box of a lower priority.
 
 | Format | Type in the shader and in `clear` |
 |---|---|
@@ -363,7 +363,7 @@ frame.runScreen(grade, {target: screen, uniforms: {exposure: 1.5}, textures: {sc
 - A framebuffer keeps only linear colors, so `colorMode` of its passes must be `linear`. With `occlusion`, `scale` must be 1.
 - On some GPUs, edges smoothed by MSAA are a little brighter in a framebuffer than on a canvas, because the GPU averages the samples of a canvas in sRGB.
 
-[demo/scenes/bloom.ts](../demo/scenes/bloom.ts) is a complete bloom that you can copy.
+[demo/scenes/bloom.ts](https://github.com/sueuegunn/gpusophila/blob/master/demo/scenes/bloom.ts) is a complete bloom that you can copy.
 
 ## Compute shaders and storage buffers
 
@@ -415,7 +415,7 @@ pass.end();
 - Types of fields are those of [uniforms](#custom-shaders) without `color`.
 - A renderer can use 6 buffers and a compute shader 8, or more if your device was requested with higher limits.
 
-See [demo/scenes/fireflies.ts](../demo/scenes/fireflies.ts).
+See [demo/scenes/fireflies.ts](https://github.com/sueuegunn/gpusophila/blob/master/demo/scenes/fireflies.ts).
 
 ## Rules for speed
 
