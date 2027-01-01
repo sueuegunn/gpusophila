@@ -57,6 +57,8 @@ More are in [demo/scenes](../demo/scenes), one file for each feature.
 | `ShadowMap` | `gpu.createShadowMap({size})` | `shadowMap.dispose()` |
 | `StandardRenderer` | `new StandardRenderer(gpu)` | `standard.dispose()` |
 | `ShaderRenderer` | `await ShaderRenderer.create(gpu, {...})` | `renderer.dispose()` |
+| `StorageBuffer` | `gpu.createStorageBuffer({fields, count})` | `buffer.dispose()` |
+| `ComputeShader` | `await ComputeShader.create(gpu, {...})` | Nothing to do |
 | `AssetPack` | `await GltfLoader.load(url)` or `BoxFactory.create({size, color})` | `gpu.release(pack)` |
 | `ModelInstance` | `pack.instantiate()` | Nothing to do. It has no GPU resources. |
 
@@ -193,6 +195,7 @@ water.draw(pass, [lake], {uniforms: {time, waveHeight: 0.3, deepColor}});
 - Both `vertex` and `fragment` are optional. Without them, the result is that of `StandardRenderer`.
 - **If you change the shape, change the normal too.** Otherwise it is lit as if it were still flat, and nothing reports it.
 - **Draw it to the shadow map with the same uniforms**, so that the shadow moves with the shape.
+- `alphaMode: 'add'` adds light to what is behind, such as for fire. The order does not change the picture, so there is no need to sort. Draw it after solid things. It casts no shadow.
 - To cut pixels out, use `alphaMode: 'mask'` and return an alpha less than the cutoff, which is 0.5 if the material has none. `discard` in an opaque shader does not cut its shadow.
 - Create a renderer once, not in every frame. To change a value, use `uniforms`: each `draw()` keeps those of its call.
 
@@ -207,8 +210,9 @@ These are all the names that you may use. They keep their meaning in later versi
 | Name | Meaning |
 |---|---|
 | `gs_uniforms.name` | Your uniforms |
-| `gs_Vertex` | `position` and `normal` in the world, `uv`, and `modelPosition`, which is the position in the model after its skin |
-| `gs_Surface` | `position` and `normal` in the world, `uv`, and `color`, which is the color of the material with its texture |
+| `gs_Vertex` | `position` and `normal` in the world, `uv`, `modelPosition`, which is the position in the model after its skin, and `copyIndex`, which is a `u32` from `drawCopies()` and 0 in `draw()` |
+| `gs_Surface` | `position` and `normal` in the world, `uv`, `color`, which is the color of the material with its texture, and `copyIndex` |
+| `name[index]`, `gs_Item_name` | Your storage buffer, and the type of its items |
 | `gs_Output` | `color`, with its alpha |
 | `gs_createOutput(surface)` | What `StandardRenderer` would draw. Change only what you need. |
 | `gs_getLight(surface)` | All light that reaches the surface, with shadows. **Use this unless you need only a part of it**, because lights added to the library later will be included. |
@@ -218,6 +222,58 @@ These are all the names that you may use. They keep their meaning in later versi
 `create()` throws at mistakes in WGSL, with the line in your code. It also throws at what would break in later versions: `@group` and `@binding`, `override`, `gs_Output(...)` instead of `gs_createOutput(surface)`, and your own names that begin with `gs_`.
 
 See [demo/scenes/water.ts](../demo/scenes/water.ts) and [demo/scenes/grass.ts](../demo/scenes/grass.ts).
+
+## Compute shaders and storage buffers
+
+A `StorageBuffer` keeps items in the memory of the GPU. A `ComputeShader` changes them, and a `ShaderRenderer` draws them. Nothing is sent from the CPU in each frame but the uniforms, so there may be many thousands.
+
+```ts
+// one declaration for the buffer and every shader that uses it
+const Spark = {position: 'vec3f', phase: 'f32', velocity: 'vec3f'} as const;
+
+const sparks = gpu.createStorageBuffer({
+  fields: Spark,
+  count: 10000,
+  init: () => ({position: randomPosition(), phase: Math.random(), velocity: Vector3.zero()}), // all 0 without this
+});
+
+const move = await ComputeShader.create(gpu, {
+  uniforms: {deltaTime: 'f32'},
+  buffers: {sparks: {fields: Spark, access: 'write'}}, // 'write' can also read
+  code: `
+    fn compute(index: u32) {
+      sparks[index].position += sparks[index].velocity * gs_uniforms.deltaTime;
+    }`,
+});
+
+const glow = await ShaderRenderer.create(gpu, {
+  buffers: {sparks: {fields: Spark, access: 'read'}},
+  alphaMode: 'add',
+  vertex: `
+    fn moveVertex(vertex: gs_Vertex) -> gs_Vertex {
+      var moved = vertex;
+      moved.position += sparks[vertex.copyIndex].position;
+      return moved;
+    }`,
+});
+
+// in each frame
+frame.compute(move, {count: 10000, uniforms: {deltaTime}, buffers: {sparks}});
+const pass = frame.beginPass({target: screen, camera, light, clear});
+glow.drawCopies(pass, particle, {count: 10000, buffers: {sparks}});
+pass.end();
+```
+
+- **Call `frame.compute()` between passes**, before those that use the results. It sees what earlier calls in the frame wrote.
+- **The indexes run at the same time, in no order.** Change only `name[index]`. If an item needs its neighbors, as in a flock, read from one buffer, write to another, and swap the two in the next frame. Nothing reports it if you read what others are writing.
+- **Limit `deltaTime`**, such as to 0.05 seconds. Otherwise everything jumps when a hidden tab returns.
+- The results can not be read from the CPU.
+- `count` may be less than the number of items, and then the rest do not change. It can not be more than the items of the largest buffer.
+- `drawCopies()` draws one instance `count` times by one draw call for each primitive. All copies are at the place of the instance until `moveVertex()` moves them. They are drawn in the order of `copyIndex`, so `blend` looks wrong if they overlap. Use `add` or solid shapes.
+- Types of fields are those of [uniforms](#custom-shaders) without `color`.
+- A renderer can use 6 buffers and a compute shader 8, or more if your device was requested with higher limits.
+
+See [demo/scenes/fireflies.ts](../demo/scenes/fireflies.ts).
 
 ## Rules for speed
 
