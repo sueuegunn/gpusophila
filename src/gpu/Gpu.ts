@@ -5,6 +5,7 @@ import {Frame} from './Frame.ts';
 import {FrameData} from './FrameData.ts';
 import {GpuResources} from './GpuResources.ts';
 import {RegionClearer} from './RegionClearer.ts';
+import {ShadowMap, type ShadowMapOptions} from './ShadowMap.ts';
 
 type GpuOptions = {
   /** Called once if the device is lost by accident. Nothing is drawn after that. */
@@ -26,7 +27,7 @@ class Gpu {
   readonly regionClearer: RegionClearer;
 
   private readonly ownsDevice: boolean;
-  private readonly targets: Set<CanvasTarget>;
+  private readonly targets: Set<CanvasTarget | ShadowMap>;
   private frame: Frame | null;
   private _isLost: boolean;
   private _isDisposed: boolean;
@@ -94,6 +95,14 @@ class Gpu {
     return target;
   }
 
+  /** Creates a target of `frame.beginShadowPass()` */
+  createShadowMap(options?: ShadowMapOptions): ShadowMap {
+    this.assertUsable('createShadowMap()');
+    const target = new ShadowMap(this, options);
+    this.targets.add(target);
+    return target;
+  }
+
   beginFrame(): Frame {
     this.assertUsable('beginFrame()');
     if (this.frame) {
@@ -138,7 +147,7 @@ class Gpu {
   }
 
   /** @internal */
-  forgetTarget(target: CanvasTarget): void {
+  forgetTarget(target: CanvasTarget | ShadowMap): void {
     this.targets.delete(target);
   }
 

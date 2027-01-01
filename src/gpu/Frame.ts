@@ -1,13 +1,18 @@
 import type {Color} from '../Color.ts';
 import {fail} from '../log.ts';
-import type {CanvasTarget} from './CanvasTarget.ts';
+import {DEPTH_FORMAT, type CanvasTarget} from './CanvasTarget.ts';
 import {toAttachmentColor, type ColorMode} from './colorMode.ts';
 import type {Gpu} from './Gpu.ts';
-import {Pass, PASS_BYTE_STRIDE, PassStruct, writePassUniforms, type PassOptions} from './Pass.ts';
+import {
+  Pass, PASS_BYTE_STRIDE, PassStruct, writePassUniforms, writeShadowPassUniforms, type PassOptions,
+} from './Pass.ts';
+import {SHADOW_FORMAT, type ShadowMap, type ShadowPassOptions} from './ShadowMap.ts';
 import {toPixelRect, type Viewport} from './Viewport.ts';
 
 const WHOLE: Viewport = {x: 0, y: 0, width: 1, height: 1};
 const BLACK: GPUColorDict = {r: 0, g: 0, b: 0, a: 1};
+
+const SHADOW_PASS_FORMAT = {color: null, depth: SHADOW_FORMAT, samples: 1, colorMode: 'linear'} as const;
 
 const uniforms = new Float32Array(PassStruct.byteSize / 4);
 
@@ -35,8 +40,11 @@ class Frame {
   }
 
   beginPass(options: PassOptions): Pass {
-    const {target, clear, viewport = WHOLE, colorMode = 'linear'} = options;
-    this.assertCanBegin(target);
+    const {target, clear, shadow = null, viewport = WHOLE, colorMode = 'linear'} = options;
+    this.assertCanBegin('beginPass()', target);
+    if (shadow) {
+      this.assertTarget('beginPass()', shadow);
+    }
     if (!this.gpu.isLost && !this.drawnTargets.has(target)) {
       target.resize();
     }
@@ -49,11 +57,13 @@ class Frame {
 
     const isWhole = rect.width === width && rect.height === height;
     const encoder = this.beginEncoder(target, colorMode, isWhole ? clear : undefined);
-    this.pass = new Pass(this, encoder, target, colorMode);
+    this.pass = new Pass(this, encoder, {
+      color: target.getFormat(colorMode), depth: DEPTH_FORMAT, samples: target.samples, colorMode,
+    });
     if (encoder) {
       encoder.setViewport(rect.x, rect.y, rect.width, rect.height, 0, 1);
       encoder.setScissorRect(rect.x, rect.y, rect.width, rect.height);
-      this.bindUniforms(encoder);
+      this.bindUniforms(encoder, shadow);
     }
     if (clear && !isWhole) {
       // loadOp can only clear the whole target
@@ -62,18 +72,50 @@ class Frame {
     return this.pass;
   }
 
-  private assertCanBegin(target: CanvasTarget): void {
+  /**
+   * Draws the depth seen from the light, for the `shadow` of later passes. \
+   * The shadow map keeps its picture, so if nothing moves, this can be skipped in the next frames.
+   */
+  beginShadowPass(options: ShadowPassOptions): Pass {
+    const {target} = options;
+    this.assertCanBegin('beginShadowPass()', target);
+    target.look(options);
+    writeShadowPassUniforms(uniforms, target);
+
+    const encoder = this.gpu.isLost || !this.encoder ? null : this.encoder.beginRenderPass({
+      label: 'gpusophila shadow pass',
+      colorAttachments: [],
+      depthStencilAttachment: {
+        view: target.textureView,
+        depthLoadOp: 'clear',
+        depthClearValue: 1,
+        depthStoreOp: 'store',
+      },
+    });
+    if (encoder) {
+      // a texture can not be read while it is drawn to
+      this.bindUniforms(encoder, null);
+    }
+    this.pass = new Pass(this, encoder, SHADOW_PASS_FORMAT);
+    return this.pass;
+  }
+
+  private assertCanBegin(name: string, target: CanvasTarget | ShadowMap): void {
     if (this._isSubmitted) {
-      fail('beginPass(): the frame has already been submitted. Call gpu.beginFrame() for a new frame.');
+      fail(`${name}: the frame has already been submitted. Call gpu.beginFrame() for a new frame.`);
     }
     if (this.pass && !this.pass.isEnded) {
-      fail('beginPass(): the previous pass has not ended. Call pass.end() first.');
+      fail(`${name}: the previous pass has not ended. Call pass.end() first.`);
     }
+    this.assertTarget(name, target);
+  }
+
+  private assertTarget(name: string, target: CanvasTarget | ShadowMap): void {
     if (target.gpu !== this.gpu) {
-      fail('beginPass(): the target was created by another Gpu. Use gpu.createCanvasTarget() of the same Gpu.');
+      fail(`${name}: the target or the shadow map was created by another Gpu. Create it with the same Gpu.`);
     }
     if (target.isDisposed) {
-      fail('beginPass(): the target has already been disposed.');
+      fail(`${name}: the target or the shadow map has already been disposed.`);
     }
   }
 
@@ -107,11 +149,11 @@ class Frame {
     });
   }
 
-  private bindUniforms(encoder: GPURenderPassEncoder): void {
+  private bindUniforms(encoder: GPURenderPassEncoder, shadow: ShadowMap | null): void {
     const {passes, passBindGroups} = this.gpu.frameData;
     const byteOffset = passes.allocate() * PASS_BYTE_STRIDE;
     passes.data.set(uniforms, byteOffset / 4);
-    encoder.setBindGroup(0, passBindGroups.get(passes.chunkIndex), [byteOffset]);
+    encoder.setBindGroup(0, passBindGroups.get(passes.chunkIndex, shadow), [byteOffset]);
   }
 
   submit(): void {

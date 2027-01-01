@@ -84,7 +84,8 @@ class StandardRenderer {
 
   /**
    * Draws the instances as they are at the time of this call. \
-   * Materials that blend are drawn last, in the order of the array, so sort their instances from far to near.
+   * Materials that blend are drawn last, in the order of the array, so sort their instances from far to near. \
+   * In a shadow pass, those that blend are not drawn.
    */
   draw(pass: Pass, instances: readonly ModelInstance[]): void {
     this.assertDrawable(pass, instances);
@@ -97,7 +98,9 @@ class StandardRenderer {
       writeBones(this.gpu.frameData.bones, instance);
     }
     this.drawSolids(pass, pass.encoder, instances);
-    this.drawBlends(pass, pass.encoder, instances);
+    if (!pass.isShadow) {
+      this.drawBlends(pass, pass.encoder, instances);
+    }
   }
 
   /** The depth makes their order irrelevant, so they are drawn before everything that blends */

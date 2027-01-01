@@ -1,4 +1,4 @@
-import {Matrix4} from 'mathue';
+import {Matrix4, Vector3} from 'mathue';
 import type {Camera} from '../camera/Camera.ts';
 import {Color} from '../Color.ts';
 import type {DirectionalLight} from '../light/DirectionalLight.ts';
@@ -6,6 +6,7 @@ import {fail} from '../log.ts';
 import type {CanvasTarget} from './CanvasTarget.ts';
 import {writeColor, type ColorMode} from './colorMode.ts';
 import type {Frame} from './Frame.ts';
+import {writeDirection, type ShadowMap} from './ShadowMap.ts';
 import {alignUp, defineStruct} from './struct.ts';
 import type {Viewport} from './Viewport.ts';
 
@@ -13,6 +14,8 @@ type PassOptions = {
   readonly target: CanvasTarget;
   readonly camera: Camera;
   readonly light: DirectionalLight;
+  /** Blocks the light with what was drawn to this by `frame.beginShadowPass()`. Nothing has a shadow by default. */
+  readonly shadow?: ShadowMap;
   /** Light that reaches every face equally. Weak white by default. */
   readonly ambient?: Color;
   /** Fills the viewport before drawing. Without this, the pass is drawn over what the frame has drawn. */
@@ -24,11 +27,17 @@ type PassOptions = {
 };
 
 const PassStruct = defineStruct('PassUniforms', {
+  // of the sun in a shadow pass, so that the same vertex shader draws both
   viewProjection: 'mat4x4f',
+  shadowViewProjection: 'mat4x4f',
   lightDirection: 'vec4f',
   lightColor: 'vec4f',
   ambient: 'vec4f',
   clearColor: 'vec4f',
+  // pixels of each side, or 0 if there are no shadows
+  shadowSize: 'f32',
+  // in the world
+  shadowPixelLength: 'f32',
 });
 
 // the largest minUniformBufferOffsetAlignment that WebGPU allows
@@ -38,52 +47,85 @@ const DEFAULT_AMBIENT = Color.linear(0.1, 0.1, 0.1);
 const BLACK = Color.linear(0, 0, 0);
 
 const viewProjection = Matrix4.identity();
+const direction = Vector3.zero();
+
+const writeShadow = (out: Float32Array, shadow: ShadowMap | undefined): void => {
+  const {offsets} = PassStruct;
+  if (!shadow) {
+    out[offsets.shadowSize] = 0;
+    return;
+  }
+  if (!shadow.hasPicture) {
+    fail('beginPass(): nothing was drawn to the shadow map. Draw to it with frame.beginShadowPass() before this pass.');
+  }
+  const {x, y, z} = shadow.direction;
+  if (Math.hypot(x - direction.x, y - direction.y, z - direction.z) > 1e-6) {
+    fail('beginPass(): the light has another direction than when the shadow map was drawn. Draw the shadow map again with the same light.');
+  }
+  out.set(shadow.viewProjection.elements, offsets.shadowViewProjection);
+  out[offsets.shadowSize] = shadow.size;
+  out[offsets.shadowPixelLength] = shadow.pixelLength;
+};
 
 const writePassUniforms = (out: Float32Array, options: PassOptions, aspect: number, mode: ColorMode): void => {
-  const {camera, light, ambient = DEFAULT_AMBIENT, clear = BLACK} = options;
+  const {camera, light, shadow, ambient = DEFAULT_AMBIENT, clear = BLACK} = options;
   const {offsets} = PassStruct;
   camera.writeViewProjection(aspect, viewProjection);
   out.set(viewProjection.elements, offsets.viewProjection);
 
-  const {direction: {x, y, z}, color, intensity} = light;
-  const length = Math.hypot(x, y, z);
-  if (!(length > 0)) {
-    fail('DirectionalLight: direction has no length (or is not a number). To turn the light off, set intensity to 0.');
-  }
-  out[offsets.lightDirection] = x / length;
-  out[offsets.lightDirection + 1] = y / length;
-  out[offsets.lightDirection + 2] = z / length;
-  out[offsets.lightDirection + 3] = 0;
-  writeColor(out, offsets.lightColor, color, mode, intensity);
+  writeDirection(direction, light);
+  out.set(direction.elements, offsets.lightDirection);
+  writeColor(out, offsets.lightColor, light.color, mode, light.intensity);
   writeColor(out, offsets.ambient, ambient, mode);
   writeColor(out, offsets.clearColor, clear, mode);
+  writeShadow(out, shadow);
+};
+
+const writeShadowPassUniforms = (out: Float32Array, target: ShadowMap): void => {
+  const {offsets} = PassStruct;
+  out.fill(0);
+  out.set(target.viewProjection.elements, offsets.viewProjection);
+  out.set(target.direction.elements, offsets.lightDirection);
+};
+
+/** What a pipeline must agree with */
+type PassFormat = {
+  /** `null` in a shadow pass, which has only depth */
+  readonly color: GPUTextureFormat | null;
+  readonly depth: GPUTextureFormat;
+  readonly samples: number;
+  readonly colorMode: ColorMode;
 };
 
 /** Drawings that share a target, a camera and a light */
 class Pass {
-  readonly colorMode: ColorMode;
   /** @internal */
   readonly frame: Frame;
   /** @internal `null` if the device was lost, and then nothing is drawn */
   readonly encoder: GPURenderPassEncoder | null;
   /** @internal */
-  readonly colorFormat: GPUTextureFormat;
-  /** @internal */
-  readonly samples: number;
+  readonly format: PassFormat;
   /** @internal Pipelines with the same key fit this pass */
   readonly formatKey: string;
 
   private _isEnded: boolean;
 
   /** @internal */
-  constructor(frame: Frame, encoder: GPURenderPassEncoder | null, target: CanvasTarget, colorMode: ColorMode) {
+  constructor(frame: Frame, encoder: GPURenderPassEncoder | null, format: PassFormat) {
     this.frame = frame;
     this.encoder = encoder;
-    this.colorMode = colorMode;
-    this.colorFormat = target.getFormat(colorMode);
-    this.samples = target.samples;
-    this.formatKey = `${this.colorFormat}|${this.samples}|${colorMode}`;
+    this.format = format;
+    this.formatKey = `${format.color}|${format.samples}|${format.colorMode}`;
     this._isEnded = false;
+  }
+
+  get colorMode(): ColorMode {
+    return this.format.colorMode;
+  }
+
+  /** Whether this draws the depth seen from the light, and no colors */
+  get isShadow(): boolean {
+    return this.format.color === null;
   }
 
   get isEnded(): boolean {
@@ -99,5 +141,5 @@ class Pass {
   }
 }
 
-export {Pass, PASS_BYTE_STRIDE, PassStruct, writePassUniforms};
-export type {PassOptions};
+export {Pass, PASS_BYTE_STRIDE, PassStruct, writePassUniforms, writeShadowPassUniforms};
+export type {PassFormat, PassOptions};

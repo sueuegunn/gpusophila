@@ -18,6 +18,7 @@ struct VertexOutput {
   @location(0) normal: vec3f,
   @location(1) uv: vec2f,
   @location(2) @interpolate(flat) instanceIndex: u32,
+  @location(3) worldPosition: vec3f,
 }
 
 struct VertexInput {
@@ -30,7 +31,9 @@ struct VertexInput {
 fn place(position: vec3f, normal: vec3f, uv: vec2f, instanceIndex: u32) -> VertexOutput {
   let instance = instances[instanceIndex];
   var output: VertexOutput;
-  output.position = pass_.viewProjection * instance.model * vec4f(position, 1.0);
+  let worldPosition = instance.model * vec4f(position, 1.0);
+  output.worldPosition = worldPosition.xyz;
+  output.position = pass_.viewProjection * worldPosition;
   output.normal = instance.normalMatrix * normal;
   output.uv = uv;
   output.instanceIndex = instanceIndex;
@@ -58,17 +61,27 @@ fn skinnedVertexMain(input: VertexInput, @location(3) joints: vec4f, @location(4
   return place((bone * vec4f(input.position, 1.0)).xyz, transformNormal(bone, input.normal), input.uv, input.instanceIndex);
 }
 
-@fragment
-fn fragmentMain(input: VertexOutput, @builtin(front_facing) isFront: bool) -> @location(0) vec4f {
+/** Discards what a mask cuts out */
+fn getBaseColor(input: VertexOutput) -> vec4f {
   let baseColor = instances[input.instanceIndex].baseColor * textureSample(baseColorTexture, baseColorSampler, input.uv);
   if (IS_MASK && baseColor.a < instances[input.instanceIndex].alphaCutoff) {
     discard;
   }
+  return baseColor;
+}
+
+@fragment
+fn shadowFragmentMain(input: VertexOutput) {
+  _ = getBaseColor(input);
+}
+
+@fragment
+fn fragmentMain(input: VertexOutput, @builtin(front_facing) isFront: bool) -> @location(0) vec4f {
+  let baseColor = getBaseColor(input);
 
   // the back of a double-sided surface is lit from its own side
   let normal = normalize(input.normal) * select(-1.0, 1.0, isFront);
-  let diffuse = max(dot(normal, -pass_.lightDirection.xyz), 0.0);
-  let light = pass_.ambient.rgb + pass_.lightColor.rgb * diffuse;
+  let light = pass_.ambient.rgb + getSunlight(input.worldPosition, normal);
   let alpha = select(1.0, baseColor.a, !IS_OPAQUE && !IS_MASK);
   return encodeOutput(vec4f(baseColor.rgb * light, alpha));
 }

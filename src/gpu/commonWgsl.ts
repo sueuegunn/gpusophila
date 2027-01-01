@@ -1,10 +1,46 @@
 import type {ColorMode} from './colorMode.ts';
 import {PassStruct} from './Pass.ts';
 
-/** Bindings of the pass and the conversion of the output color */
+/** What every renderer shares: the bindings of the pass, the light with its shadows, and the conversion of the output color */
 const PASS_WGSL = /* wgsl */`
 ${PassStruct.wgsl}
 @group(0) @binding(0) var<uniform> pass_: PassUniforms;
+@group(0) @binding(1) var shadowMap: texture_depth_2d;
+@group(0) @binding(2) var shadowSampler: sampler_comparison;
+
+// How much of the sun reaches a point of the world, from 0 to 1
+fn getVisibility(position: vec3f, normal: vec3f) -> f32 {
+  if (pass_.shadowSize == 0.0) {
+    return 1.0;
+  }
+  // A pixel of the shadow map covers a slope with one depth, which would put stripes of shadow on the surface.
+  // So look from above the surface, by as much as the blur below reaches: 2 pixels in both directions.
+  let toSun = -pass_.lightDirection.xyz;
+  let slope = length(cross(normal, toSun));
+  let lifted = position + (normal * 3.0 * slope + toSun * 0.5) * pass_.shadowPixelLength;
+  let clip = pass_.shadowViewProjection * vec4f(lifted, 1.0);
+  let uv = vec2f(clip.x + 1.0, 1.0 - clip.y) / 2.0;
+  if (any(uv < vec2f(0.0)) || any(uv > vec2f(1.0)) || clip.z < 0.0 || clip.z > 1.0) {
+    return 1.0;
+  }
+
+  var visibility = 0.0;
+  for (var y = -1.0; y <= 1.0; y += 1.0) {
+    for (var x = -1.0; x <= 1.0; x += 1.0) {
+      visibility += textureSampleCompareLevel(shadowMap, shadowSampler, uv + vec2f(x, y) / pass_.shadowSize, clip.z);
+    }
+  }
+  return visibility / 9.0;
+}
+
+// Light of the sun on a matte surface. The normal must have a length of 1.
+fn getSunlight(position: vec3f, normal: vec3f) -> vec3f {
+  let diffuse = dot(normal, -pass_.lightDirection.xyz);
+  if (diffuse <= 0.0) {
+    return vec3f(0.0);
+  }
+  return pass_.lightColor.rgb * diffuse * getVisibility(position, normal);
+}
 
 override ENCODES_OUTPUT: bool = false;
 

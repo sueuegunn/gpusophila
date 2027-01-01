@@ -7,7 +7,7 @@ import {BoxFactory, Color, DirectionalLight, GltfLoader, Gpu, PerspectiveCamera,
 const DRAWS = 100;
 const INSTANCES = 50;
 const FOXES = 5;
-const WARMUP_FRAMES = 80;
+const WARMUP_FRAMES = 40;
 const MEASURED_FRAMES = 10;
 const MAX_ATTEMPTS = 6;
 const MAX_BYTES_PER_DRAW = 8;
@@ -58,6 +58,7 @@ const passOptions = {
   }),
   light: new DirectionalLight({direction: new Vector3(0, -1, 0), color: white}),
 };
+const shadowOptions = {target: gpu.createShadowMap(), light: passOptions.light, center: Vector3.zero(), radius: 10};
 const pack = BoxFactory.create({size: Vector3.one(), color: white});
 const instances = Array.from({length: INSTANCES}, (_, index) => {
   const instance = pack.instantiate();
@@ -88,25 +89,32 @@ const drawAll = (pass) => {
   }
 };
 
-/** Bytes allocated by the draws of one frame, without those of beginning and submitting it */
-const measureFrame = () => {
-  const frame = gpu.beginFrame();
-  const pass = frame.beginPass(passOptions);
+const measurePass = (pass) => {
   gc();
   const before = process.memoryUsage().heapUsed;
   drawAll(pass);
   const bytes = process.memoryUsage().heapUsed - before;
   pass.end();
-  frame.submit();
   return bytes;
+};
+
+/** Bytes allocated by the draws of the worse pass of one frame, without those of beginning and submitting it */
+const measureFrame = () => {
+  const frame = gpu.beginFrame();
+  const shadowBytes = measurePass(frame.beginShadowPass(shadowOptions));
+  const bytes = measurePass(frame.beginPass({...passOptions, shadow: shadowOptions.target}));
+  frame.submit();
+  return shadowBytes < 0 || bytes < 0 ? -1 : Math.max(shadowBytes, bytes);
 };
 
 const warmUp = () => {
   for (let i = 0; i < WARMUP_FRAMES; i++) {
     const frame = gpu.beginFrame();
-    const pass = frame.beginPass(passOptions);
-    drawAll(pass);
-    pass.end();
+    for (const begin of [() => frame.beginShadowPass(shadowOptions), () => frame.beginPass({...passOptions, shadow: shadowOptions.target})]) {
+      const pass = begin();
+      drawAll(pass);
+      pass.end();
+    }
     frame.submit();
   }
 };

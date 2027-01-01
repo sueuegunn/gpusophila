@@ -2,6 +2,7 @@ import {ArenaBindGroups} from './ArenaBindGroups.ts';
 import {FrameArena} from './FrameArena.ts';
 import {InstanceStruct} from './InstanceStruct.ts';
 import {PASS_BYTE_STRIDE, PassStruct} from './Pass.ts';
+import {PassBindGroups} from './PassBindGroups.ts';
 
 const PASSES_PER_CHUNK = 16;
 const INSTANCES_PER_CHUNK = 1024;
@@ -25,7 +26,6 @@ const createStorage = (device: GPUDevice, label: string, byteStride: number, slo
   return new FrameArena(device, {label, usage: GPUBufferUsage.STORAGE, byteStride, slotsPerChunk});
 };
 
-const PASS_LAYOUT: GPUBufferBindingLayout = {type: 'uniform', hasDynamicOffset: true, minBindingSize: PassStruct.byteSize};
 const INSTANCE_LAYOUT: GPUBufferBindingLayout = {type: 'read-only-storage', minBindingSize: InstanceStruct.byteSize};
 const BONE_LAYOUT: GPUBufferBindingLayout = {type: 'read-only-storage', minBindingSize: MATRIX_BYTES};
 
@@ -36,8 +36,7 @@ class FrameData {
   /** One matrix for each joint */
   readonly bones: FrameArena;
 
-  /** Bind group 0: the camera and the light of a pass */
-  readonly passBindGroups: ArenaBindGroups;
+  readonly passBindGroups: PassBindGroups;
   /** Bind group 1: the records of individuals */
   readonly instanceBindGroups: ArenaBindGroups;
   /** Bind group 1 of meshes that have a skin: the records, and the bones */
@@ -49,7 +48,7 @@ class FrameData {
     this.bones = createStorage(device, 'gpusophila bones', MATRIX_BYTES, BONES_PER_CHUNK);
 
     const {passes, instances, bones} = this;
-    this.passBindGroups = new ArenaBindGroups(device, createLayout(device, 'gpusophila pass', [PASS_LAYOUT]), [passes]);
+    this.passBindGroups = new PassBindGroups(device, passes);
     this.instanceBindGroups = new ArenaBindGroups(
       device, createLayout(device, 'gpusophila instances', [INSTANCE_LAYOUT]), [instances],
     );
@@ -72,6 +71,7 @@ class FrameData {
 
   dispose(): void {
     this.passes.dispose();
+    this.passBindGroups.dispose();
     this.instances.dispose();
     this.bones.dispose();
   }

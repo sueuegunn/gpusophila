@@ -2,10 +2,11 @@
 import {Matrix4, Vector3} from 'mathue';
 import {
   BoxFactory, Color, DirectionalLight, GltfLoader, Gpu, PerspectiveCamera, StandardRenderer, Transform,
-  type CanvasTarget, type ColorMode,
+  type CanvasTarget, type ColorMode, type ModelInstance, type Pass,
 } from '../../src/index.ts';
 import {AssetPack, type AssetImage, type AssetMaterial, type AssetSampler} from '../../src/asset/AssetPack.ts';
 import {toFloatBuffer, toIndices} from '../../src/asset/buffers.ts';
+import {PlaneRenderer} from './PlaneRenderer.ts';
 
 type Point = readonly [x: number, y: number];
 type Check = {readonly name: string; readonly actual: unknown; readonly expected: unknown};
@@ -258,6 +259,88 @@ const checkSkin = (gpu: Gpu, standard: StandardRenderer): void => {
   });
 };
 
+type DrawScene = (pass: Pass) => void;
+
+/** Looks down at the ground, and returns the colors at points of x. A thing at x = 0 and y = 1 has its shadow at x = 1. */
+const readShadow = (
+  gpu: Gpu,
+  drawCasters: DrawScene,
+  drawGround: DrawScene,
+  xs: readonly number[],
+  {direction = new Vector3(1, -1, 0), z = 0, radius = 5} = {},
+): string[] => {
+  const light = new DirectionalLight({direction, color: WHITE});
+  const camera = new PerspectiveCamera({
+    position: new Vector3(0, 10, 0), target: Vector3.zero(), up: new Vector3(0, 0, -1),
+    verticalFov: Math.PI / 4, near: 0.1, far: 200,
+  });
+  const shadow = gpu.createShadowMap({size: 1024});
+  const target = createTarget(gpu, 4);
+  const frame = gpu.beginFrame();
+  const shadowPass = frame.beginShadowPass({target: shadow, light, center: Vector3.zero(), radius});
+  drawCasters(shadowPass);
+  drawGround(shadowPass);
+  shadowPass.end();
+  const pass = frame.beginPass({target, camera, light, shadow, ambient: BLACK, clear: hex('#ff0000')});
+  drawCasters(pass);
+  drawGround(pass);
+  pass.end();
+  frame.submit();
+  const height = 20 * Math.tan(Math.PI / 8);
+  const colors = readColors(target, xs.map((x): Point => [0.5 + x / (height * 1.5), 0.5 + z / height]));
+  shadow.dispose();
+  return colors;
+};
+
+const checkShadow = async (gpu: Gpu, standard: StandardRenderer): Promise<void> => {
+  const planes = new PlaneRenderer(gpu);
+  const drawWith = (instance: ModelInstance): DrawScene => (pass) => standard.draw(pass, [instance]);
+  const place = (pack: AssetPack, x: number, y: number, z: number): ModelInstance => {
+    const instance = pack.instantiate();
+    instance.transform.position.set(x, y, z);
+    return instance;
+  };
+  const ground = drawWith(place(BoxFactory.create({size: new Vector3(20, 1, 20), color: WHITE}), 0, -0.5, 0));
+  const box = drawWith(place(BoxFactory.create({size: Vector3.one(), color: WHITE}), 0, 1, 0));
+  const otherGround: DrawScene = (pass) => planes.draw(pass, {x: 0, y: 0, half: 10});
+  const otherPlane: DrawScene = (pass) => planes.draw(pass, {x: 0, y: 1, half: 0.5});
+
+  // 45 degrees is cos(45 deg) of the light, which is #db in sRGB
+  const lit = '#dbdbdb';
+  const xs = [-1.5, 1.2, 2.5];
+  const expected = [lit, '#000000', lit];
+  checks.push(
+    {name: 'a box casts a shadow', actual: readShadow(gpu, box, ground, xs), expected},
+    {name: 'another renderer casts on StandardRenderer', actual: readShadow(gpu, otherPlane, ground, xs), expected},
+    {name: 'StandardRenderer casts on another renderer', actual: readShadow(gpu, box, otherGround, xs), expected},
+  );
+
+  // the left half is transparent
+  const image = await createImage(2, 1, (context) => context.fillRect(1, 0, 1, 1));
+  const createFlat = (material: Partial<AssetMaterial>): DrawScene => {
+    const instance = place(createSquare(material), 0, 1, 0);
+    instance.transform.rotation.rotateX(-Math.PI / 2);
+    instance.transform.scale.set(0.25, 0.25, 0.25);
+    return drawWith(instance);
+  };
+  const mask = createFlat({alphaMode: 'mask', baseColorTexture: {image, sampler: SAMPLER}});
+  const blend = createFlat({alphaMode: 'blend', baseColor: Color.linear(1, 1, 1, 0.5)});
+  // the shadow is from x = 0 to 2, and seen from the sun, x = 1.6 is 1.6 * cos(45 deg) = 1.13 away from the center
+  checks.push(
+    {name: 'a mask casts the shadow of what remains', actual: readShadow(gpu, mask, ground, [0.75, 1.25]), expected: [lit, '#000000']},
+    {name: 'blend casts no shadow', actual: readShadow(gpu, blend, ground, [0.75, 1.25]), expected: [lit, lit]},
+    {name: 'nothing outside the radius is in a shadow', actual: readShadow(gpu, box, ground, [1.2, 1.6], {radius: 1}), expected: ['#000000', lit]},
+  );
+
+  // a light from the side is where stripes would appear
+  const row = Array.from({length: 200}, (_, i) => i / 50 - 2);
+  const stripes = [[1, -1, 0.3], [1, -0.2, 0.7], [0.2, -1, 0.1]].map(([x, y, z]) => {
+    const direction = new Vector3(x, y, z);
+    return new Set([ground, otherGround].flatMap((draw) => readShadow(gpu, () => {}, draw, row, {direction, z: 1}))).size;
+  });
+  checks.push({name: 'a surface has no stripes of its own shadow', actual: stripes, expected: [1, 1, 1]});
+};
+
 const checkFox = async (gpu: Gpu, standard: StandardRenderer): Promise<void> => {
   const pack = await GltfLoader.load('/Fox.gltf');
   if (!pack) {
@@ -336,6 +419,7 @@ const main = async (): Promise<void> => {
   await checkTexture(gpu, standard);
   await checkAlpha(gpu, standard);
   checkSkin(gpu, standard);
+  await checkShadow(gpu, standard);
   await checkFox(gpu, standard);
   checkCanvasSize(gpu);
   // errors of WebGPU arrive later

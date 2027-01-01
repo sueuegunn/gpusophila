@@ -1,4 +1,3 @@
-import {DEPTH_FORMAT} from './CanvasTarget.ts';
 import {PASS_WGSL, getFragmentConstants} from './commonWgsl.ts';
 import type {Pass} from './Pass.ts';
 
@@ -39,7 +38,7 @@ class RegionClearer {
     pass.encoder?.draw(3);
   }
 
-  private createPipeline({colorFormat, samples, colorMode}: Pass): GPURenderPipeline {
+  private createPipeline({format: {color, depth, samples, colorMode}}: Pass): GPURenderPipeline {
     const {device, passLayout} = this;
     const label = 'gpusophila region clearer';
     const module = device.createShaderModule({label, code: WGSL});
@@ -47,8 +46,8 @@ class RegionClearer {
       label,
       layout: device.createPipelineLayout({label, bindGroupLayouts: [passLayout]}),
       vertex: {module},
-      fragment: {module, constants: getFragmentConstants(colorMode), targets: [{format: colorFormat}]},
-      depthStencil: {format: DEPTH_FORMAT, depthWriteEnabled: false, depthCompare: 'always'},
+      fragment: {module, constants: getFragmentConstants(colorMode), targets: color ? [{format: color}] : []},
+      depthStencil: {format: depth, depthWriteEnabled: false, depthCompare: 'always'},
       multisample: {count: samples},
     });
   }

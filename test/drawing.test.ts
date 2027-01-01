@@ -1,5 +1,5 @@
 import {expect, spyOn, test} from 'bun:test';
-import {Matrix4, Vector3} from 'mathue';
+import {Matrix4, Vector3, Vector4} from 'mathue';
 import {BoxFactory, Color, DirectionalLight, Gpu, PerspectiveCamera, StandardRenderer, Transform} from '../src/index.ts';
 import {AssetPack, type AssetPrimitive} from '../src/asset/AssetPack.ts';
 import {InstanceStruct} from '../src/gpu/InstanceStruct.ts';
@@ -182,6 +182,81 @@ test('a skin with more joints than a buffer usually has is drawn', () => {
   }
   const created = fake.callsOf('createBuffer').filter(([{label}]) => label === 'gpusophila bones');
   expect(created.map(([{size}]) => size)).toEqual([10000 * 64]);
+});
+
+const SHADOW_AREA = {center: Vector3.zero(), radius: 10};
+
+test('a shadow pass draws what casts shadows, and its picture can be used again in later frames', () => {
+  const fake = setup();
+  const shadow = fake.gpu.createShadowMap({size: 512});
+  const {light} = fake.passOptions;
+  const solid = [...fake.pack.primitives][0];
+  const glass = {...solid, material: {...solid.material, alphaMode: 'blend'}} as const;
+  const instance = new AssetPack([{transform: new Transform(), mesh: {primitives: [solid, glass]}, children: []}]).instantiate();
+
+  const first = fake.gpu.beginFrame();
+  const shadowPass = first.beginShadowPass({target: shadow, light, ...SHADOW_AREA});
+  expect(shadowPass.isShadow).toBe(true);
+  fake.standard.draw(shadowPass, [instance]);
+  shadowPass.end();
+  first.submit();
+  expect(fake.callsOf('drawIndexed')).toHaveLength(1);
+  const [[pipeline]] = fake.callsOf('createRenderPipeline');
+  expect([pipeline.fragment, pipeline.depthStencil.format, pipeline.multisample.count]).toEqual([undefined, 'depth32float', 1]);
+
+  const second = fake.gpu.beginFrame();
+  const pass = second.beginPass({...fake.passOptions, shadow});
+  fake.standard.draw(pass, [instance]);
+  pass.end();
+  second.submit();
+  expect(fake.callsOf('drawIndexed')).toHaveLength(3);
+  const views = fake.callsOf('createBindGroup').filter(([{label}]) => label === 'gpusophila pass').map(([{entries}]) => entries[1].resource);
+  expect(views).toHaveLength(2);
+  expect(views[0]).not.toBe(shadow.textureView);
+  expect(views[1]).toBe(shadow.textureView);
+});
+
+test('a shadow map covers the radius around the center, and moves by whole pixels', () => {
+  const fake = setup();
+  const shadow = fake.gpu.createShadowMap({size: 100});
+  const light = new DirectionalLight({direction: new Vector3(1, -2, 0.5), color: WHITE});
+  const project = (center: Vector3, point: Vector3): number[] => {
+    shadow.look({target: shadow, light, center, radius: 10});
+    return [...new Vector4(point.x, point.y, point.z, 1).applyMatrix4(shadow.viewProjection).elements];
+  };
+  const center = new Vector3(30, -7, 12);
+  const [x, y, z, w] = project(center, center);
+  // half a pixel is 0.01 of the clip space
+  expect(Math.max(Math.abs(x), Math.abs(y))).toBeLessThanOrEqual(0.0101);
+  expect([z, w]).toEqual([expect.closeTo(0.5), 1]);
+  // toward the sun is nearer
+  expect(project(center, new Vector3(29, -5, 11.5))[2]).toBeLessThan(0.5);
+
+  const steps = Array.from({length: 20}, (_, i) => project(new Vector3(i * 0.037, 0, 0), Vector3.zero())[0] * 50);
+  const moved = steps.map((step) => step - steps[0]);
+  expect(Math.max(...moved.map((pixels) => Math.abs(pixels - Math.round(pixels))))).toBeLessThan(0.001);
+  expect(Math.max(...moved.map(Math.abs))).toBeGreaterThan(1);
+});
+
+test('mistakes with a shadow map throw', () => {
+  const fake = setup();
+  const {gpu, passOptions} = fake;
+  const {light} = passOptions;
+  const shadow = gpu.createShadowMap();
+  expect(() => gpu.createShadowMap({size: 0.5})).toThrow('size');
+
+  const frame = gpu.beginFrame();
+  expect(() => frame.beginPass({...passOptions, shadow})).toThrow('beginShadowPass()');
+  expect(() => frame.beginShadowPass({target: shadow, light, center: Vector3.zero(), radius: 0})).toThrow('radius');
+  expect(() => frame.beginPass({...passOptions, shadow})).toThrow('beginShadowPass()');
+  frame.beginShadowPass({target: shadow, light, ...SHADOW_AREA}).end();
+  light.direction.set(1, -1, 0);
+  expect(() => frame.beginPass({...passOptions, shadow})).toThrow('direction');
+  expect(() => shadow.dispose()).toThrow('frame.submit()');
+  frame.submit();
+  shadow.dispose();
+  const next = gpu.beginFrame();
+  expect(() => next.beginShadowPass({target: shadow, light, ...SHADOW_AREA})).toThrow('disposed');
 });
 
 test('the canvas follows its displayed size, and its textures are recreated only then', () => {

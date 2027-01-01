@@ -11,6 +11,7 @@ import type {Frame} from './gpu/Frame.ts';
 import {GltfLoader, type GltfLoadOptions} from './gltf/GltfLoader.ts';
 import {Gpu, type GpuOptions, type GpuRequestOptions} from './gpu/Gpu.ts';
 import type {Pass, PassOptions} from './gpu/Pass.ts';
+import type {ShadowMap, ShadowMapOptions, ShadowPassOptions} from './gpu/ShadowMap.ts';
 import type {Viewport} from './gpu/Viewport.ts';
 import {DirectionalLight, type DirectionalLightOptions} from './light/DirectionalLight.ts';
 import {StandardRenderer} from './renderer/StandardRenderer.ts';
@@ -27,7 +28,7 @@ export {
 };
 
 // created by methods, so only their types are public
-export type {AssetPack, CanvasTarget, Frame, ModelInstance, Pass};
+export type {AssetPack, CanvasTarget, Frame, ModelInstance, Pass, ShadowMap};
 
 export type {
   BoxOptions,
@@ -41,5 +42,7 @@ export type {
   GpuRequestOptions,
   PassOptions,
   PerspectiveCameraOptions,
+  ShadowMapOptions,
+  ShadowPassOptions,
   Viewport,
 };

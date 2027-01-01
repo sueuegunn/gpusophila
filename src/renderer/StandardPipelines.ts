@@ -1,9 +1,8 @@
 import type {AssetMaterial} from '../asset/AssetPack.ts';
 import type {ArenaBindGroups} from '../gpu/ArenaBindGroups.ts';
-import {DEPTH_FORMAT} from '../gpu/CanvasTarget.ts';
 import {getFragmentConstants} from '../gpu/commonWgsl.ts';
 import type {Gpu} from '../gpu/Gpu.ts';
-import type {Pass} from '../gpu/Pass.ts';
+import type {Pass, PassFormat} from '../gpu/Pass.ts';
 import {STANDARD_WGSL} from './standardWgsl.ts';
 
 const LABEL = 'gpusophila standard';
@@ -30,6 +29,24 @@ const UNSKINNED_BUFFER_COUNT = 3;
 const getVariant = ({alphaMode, doubleSided}: AssetMaterial, isMirrored: boolean, isSkinned: boolean): number => {
   const alpha = alphaMode === 'opaque' ? 0 : alphaMode === 'mask' ? 1 : 2;
   return alpha * 8 + (isSkinned ? 4 : 0) + (doubleSided ? 2 : 0) + (isMirrored ? 1 : 0);
+};
+
+const createFragment = (
+  module: GPUShaderModule,
+  {color, colorMode}: PassFormat,
+  {alphaMode}: AssetMaterial,
+): GPUFragmentState | undefined => {
+  const constants = {IS_OPAQUE: alphaMode === 'opaque' ? 1 : 0, IS_MASK: alphaMode === 'mask' ? 1 : 0};
+  if (!color) {
+    // the depth of a shadow is written without a fragment shader, unless it cuts something out
+    return alphaMode === 'mask' ? {module, entryPoint: 'shadowFragmentMain', constants, targets: []} : undefined;
+  }
+  return {
+    module,
+    entryPoint: 'fragmentMain',
+    constants: {...constants, ...getFragmentConstants(colorMode)},
+    targets: [{format: color, blend: alphaMode === 'blend' ? BLEND : undefined}],
+  };
 };
 
 /** Pipelines of StandardRenderer, each of which is created when it is first needed */
@@ -67,14 +84,14 @@ class StandardPipelines {
 
   private create(
     pass: Pass,
-    {alphaMode, doubleSided}: AssetMaterial,
+    material: AssetMaterial,
     isMirrored: boolean,
     isSkinned: boolean,
   ): GPURenderPipeline {
+    const {alphaMode, doubleSided} = material;
     const {device} = this.gpu;
     this.module ??= device.createShaderModule({label: LABEL, code: STANDARD_WGSL});
     const {module} = this;
-    const blends = alphaMode === 'blend';
     return device.createRenderPipeline({
       label: `${LABEL} ${alphaMode}`,
       layout: isSkinned ? this.skinnedLayout : this.layout,
@@ -83,15 +100,7 @@ class StandardPipelines {
         entryPoint: isSkinned ? 'skinnedVertexMain' : 'vertexMain',
         buffers: isSkinned ? VERTEX_BUFFERS : VERTEX_BUFFERS.slice(0, UNSKINNED_BUFFER_COUNT),
       },
-      fragment: {
-        module,
-        constants: {
-          ...getFragmentConstants(pass.colorMode),
-          IS_OPAQUE: alphaMode === 'opaque' ? 1 : 0,
-          IS_MASK: alphaMode === 'mask' ? 1 : 0,
-        },
-        targets: [{format: pass.colorFormat, blend: blends ? BLEND : undefined}],
-      },
+      fragment: createFragment(module, pass.format, material),
       primitive: {
         topology: 'triangle-list',
         cullMode: doubleSided ? 'none' : 'back',
@@ -99,8 +108,8 @@ class StandardPipelines {
         frontFace: isMirrored ? 'cw' : 'ccw',
       },
       // what is behind a transparent surface must not be hidden by it
-      depthStencil: {format: DEPTH_FORMAT, depthWriteEnabled: !blends, depthCompare: 'less'},
-      multisample: {count: pass.samples},
+      depthStencil: {format: pass.format.depth, depthWriteEnabled: alphaMode !== 'blend', depthCompare: 'less'},
+      multisample: {count: pass.format.samples},
     });
   }
 
