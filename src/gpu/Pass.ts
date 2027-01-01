@@ -16,6 +16,11 @@ type PassOptions = {
   readonly light: DirectionalLight;
   /** Blocks the light with what was drawn to this by `frame.beginShadowPass()`. Nothing has a shadow by default. */
   readonly shadow?: ShadowMap;
+  /**
+   * How many places of the shadow map are read for each pixel. More makes the edges softer and the GPU slower. \
+   * 1 gives the sharpest edges. 9 by default.
+   */
+  readonly shadowSamples?: 1 | 9 | 25;
   /** Light that reaches every face equally. Weak white by default. */
   readonly ambient?: Color;
   /** Fills the viewport before drawing. Without this, the pass is drawn over what the frame has drawn. */
@@ -38,6 +43,8 @@ const PassStruct = defineStruct('PassUniforms', {
   shadowSize: 'f32',
   // in the world
   shadowPixelLength: 'f32',
+  // how many pixels around are also read, in each direction
+  shadowReach: 'f32',
 });
 
 // the largest minUniformBufferOffsetAlignment that WebGPU allows
@@ -49,7 +56,10 @@ const BLACK = Color.linear(0, 0, 0);
 const viewProjection = Matrix4.identity();
 const direction = Vector3.zero();
 
-const writeShadow = (out: Float32Array, shadow: ShadowMap | undefined): void => {
+/** Reach for each number of samples, which make a square */
+const SHADOW_REACHES: Readonly<Record<number, number>> = {1: 0, 9: 1, 25: 2};
+
+const writeShadow = (out: Float32Array, {shadow, shadowSamples = 9}: PassOptions): void => {
   const {offsets} = PassStruct;
   if (!shadow) {
     out[offsets.shadowSize] = 0;
@@ -65,10 +75,12 @@ const writeShadow = (out: Float32Array, shadow: ShadowMap | undefined): void => 
   out.set(shadow.viewProjection.elements, offsets.shadowViewProjection);
   out[offsets.shadowSize] = shadow.size;
   out[offsets.shadowPixelLength] = shadow.pixelLength;
+  out[offsets.shadowReach] = SHADOW_REACHES[shadowSamples] ??
+    fail(`beginPass(): shadowSamples is ${shadowSamples}, but it must be 1, 9 or 25.`);
 };
 
 const writePassUniforms = (out: Float32Array, options: PassOptions, aspect: number, mode: ColorMode): void => {
-  const {camera, light, shadow, ambient = DEFAULT_AMBIENT, clear = BLACK} = options;
+  const {camera, light, ambient = DEFAULT_AMBIENT, clear = BLACK} = options;
   const {offsets} = PassStruct;
   camera.writeViewProjection(aspect, viewProjection);
   out.set(viewProjection.elements, offsets.viewProjection);
@@ -78,7 +90,7 @@ const writePassUniforms = (out: Float32Array, options: PassOptions, aspect: numb
   writeColor(out, offsets.lightColor, light.color, mode, light.intensity);
   writeColor(out, offsets.ambient, ambient, mode);
   writeColor(out, offsets.clearColor, clear, mode);
-  writeShadow(out, shadow);
+  writeShadow(out, options);
 };
 
 const writeShadowPassUniforms = (out: Float32Array, target: ShadowMap): void => {

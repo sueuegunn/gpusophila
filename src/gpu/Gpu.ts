@@ -83,6 +83,21 @@ class Gpu {
     return this._isDisposed;
   }
 
+  /**
+   * Keeps textures sharp on surfaces seen from the side, such as the ground. \
+   * From 1 (off, the default) to 16, and more is slower. Applies to the draws after the change.
+   */
+  get maxAnisotropy(): number {
+    return this.resources.textures.maxAnisotropy;
+  }
+
+  set maxAnisotropy(value: number) {
+    if (!(Number.isInteger(value) && value >= 1 && value <= 16)) {
+      fail(`gpu.maxAnisotropy is ${value}, but it must be a whole number from 1 to 16.`);
+    }
+    this.resources.textures.maxAnisotropy = value;
+  }
+
   /** @internal */
   get hasFrame(): boolean {
     return this.frame !== null;

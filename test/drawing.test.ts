@@ -250,6 +250,8 @@ test('mistakes with a shadow map throw', () => {
   expect(() => frame.beginShadowPass({target: shadow, light, center: Vector3.zero(), radius: 0})).toThrow('radius');
   expect(() => frame.beginPass({...passOptions, shadow})).toThrow('beginShadowPass()');
   frame.beginShadowPass({target: shadow, light, ...SHADOW_AREA}).end();
+  const wrong = {...passOptions, shadow, shadowSamples: 4 as 9};
+  expect(() => frame.beginPass(wrong)).toThrow('1, 9 or 25');
   light.direction.set(1, -1, 0);
   expect(() => frame.beginPass({...passOptions, shadow})).toThrow('direction');
   expect(() => shadow.dispose()).toThrow('frame.submit()');
@@ -257,6 +259,73 @@ test('mistakes with a shadow map throw', () => {
   shadow.dispose();
   const next = gpu.beginFrame();
   expect(() => next.beginShadowPass({target: shadow, light, ...SHADOW_AREA})).toThrow('disposed');
+});
+
+test('settings of a canvas change from the next frame, and not between its passes', () => {
+  const fake = setup();
+  const {gpu, target, passOptions} = fake;
+  const drawFrame = (change = () => {}): number[] => {
+    const before = fake.callsOf('createRenderPipeline').length;
+    const frame = gpu.beginFrame();
+    const samples = [0, 1].map((index) => {
+      const pass = frame.beginPass(passOptions);
+      fake.standard.draw(pass, [fake.pack.instantiate()]);
+      pass.end();
+      if (index === 0) {
+        change();
+      }
+      return pass.format.samples;
+    });
+    frame.submit();
+    return [...samples, fake.callsOf('createRenderPipeline').length - before];
+  };
+  const change = () => {
+    target.samples = 1;
+    target.maxPixelRatio = 0.5;
+  };
+  expect(drawFrame(change)).toEqual([4, 4, 1]);
+  expect(target.canvas.width).toBe(400);
+  expect(drawFrame()).toEqual([1, 1, 1]);
+  expect(target.canvas.width).toBe(200);
+  const resolves = fake.callsOf('beginRenderPass').map(([{colorAttachments: [{resolveTarget}]}]) => resolveTarget !== undefined);
+  expect(resolves).toEqual([true, true, false, false]);
+  // the depth and MSAA of the first size
+  expect(fake.callsOf('texture.destroy')).toHaveLength(2);
+
+  target.samples = 4;
+  // the pipeline of 4 samples is still there
+  expect(drawFrame()).toEqual([4, 4, 0]);
+  expect(() => Object.assign(target, {samples: 2})).toThrow('only 1 and 4');
+  expect(() => Object.assign(target, {maxPixelRatio: 0})).toThrow('more than 0');
+});
+
+test('anisotropy applies to smooth textures only, and can change', () => {
+  const fake = setup();
+  const [solid] = fake.pack.primitives;
+  const image = {source: {width: 8, height: 8} as ImageBitmap};
+  const primitives = (['linear', 'nearest'] as const).map((magFilter) => {
+    const sampler = {wrapU: 'repeat', wrapV: 'repeat', magFilter, minFilter: 'linear', mipmapFilter: 'linear'} as const;
+    return {...solid, material: {...solid.material, baseColorTexture: {image, sampler}}};
+  });
+  const instance = new AssetPack([{transform: new Transform(), mesh: {primitives}, children: []}]).instantiate();
+  const draw = (): unknown[] => {
+    const before = fake.callsOf('createSampler').length;
+    const frame = fake.gpu.beginFrame();
+    const pass = frame.beginPass(fake.passOptions);
+    fake.standard.draw(pass, [instance]);
+    pass.end();
+    frame.submit();
+    return fake.callsOf('createSampler').slice(before).filter(([{label}]) => label === 'gpusophila sampler').map(([{maxAnisotropy}]) => maxAnisotropy);
+  };
+  expect(draw()).toEqual([1, 1]);
+  fake.gpu.maxAnisotropy = 8;
+  expect(draw()).toEqual([8, 1]);
+  fake.gpu.maxAnisotropy = 8;
+  expect(draw()).toEqual([]);
+  expect(fake.callsOf('copyExternalImageToTexture')).toHaveLength(1);
+  for (const value of [0, 2.5, 17, NaN]) {
+    expect(() => Object.assign(fake.gpu, {maxAnisotropy: value})).toThrow('from 1 to 16');
+  }
 });
 
 test('the canvas follows its displayed size, and its textures are recreated only then', () => {

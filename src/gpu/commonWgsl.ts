@@ -14,10 +14,11 @@ fn getVisibility(position: vec3f, normal: vec3f) -> f32 {
     return 1.0;
   }
   // A pixel of the shadow map covers a slope with one depth, which would put stripes of shadow on the surface.
-  // So look from above the surface, by as much as the blur below reaches: 2 pixels in both directions.
+  // So look from above the surface, by as much as the blur below reaches, diagonally and with the pixel next to it.
+  let reach = pass_.shadowReach;
   let toSun = -pass_.lightDirection.xyz;
   let slope = length(cross(normal, toSun));
-  let lifted = position + (normal * 3.0 * slope + toSun * 0.5) * pass_.shadowPixelLength;
+  let lifted = position + (normal * 1.5 * (reach + 1.0) * slope + toSun * 0.5) * pass_.shadowPixelLength;
   let clip = pass_.shadowViewProjection * vec4f(lifted, 1.0);
   let uv = vec2f(clip.x + 1.0, 1.0 - clip.y) / 2.0;
   if (any(uv < vec2f(0.0)) || any(uv > vec2f(1.0)) || clip.z < 0.0 || clip.z > 1.0) {
@@ -25,12 +26,13 @@ fn getVisibility(position: vec3f, normal: vec3f) -> f32 {
   }
 
   var visibility = 0.0;
-  for (var y = -1.0; y <= 1.0; y += 1.0) {
-    for (var x = -1.0; x <= 1.0; x += 1.0) {
+  for (var y = -reach; y <= reach; y += 1.0) {
+    for (var x = -reach; x <= reach; x += 1.0) {
       visibility += textureSampleCompareLevel(shadowMap, shadowSampler, uv + vec2f(x, y) / pass_.shadowSize, clip.z);
     }
   }
-  return visibility / 9.0;
+  let width = reach * 2.0 + 1.0;
+  return visibility / (width * width);
 }
 
 // Light of the sun on a matte surface. The normal must have a length of 1.

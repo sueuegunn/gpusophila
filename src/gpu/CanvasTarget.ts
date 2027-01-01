@@ -5,7 +5,7 @@ import type {Gpu} from './Gpu.ts';
 type CanvasTargetOptions = {
   /** Samples of MSAA. WebGPU guarantees only 1 and 4. 4 by default. */
   readonly samples?: 1 | 4;
-  /** Upper limit of the canvas pixels per CSS pixel, to save memory and time on high-resolution screens */
+  /** Upper limit of the canvas pixels per CSS pixel, to save memory and time. Less than 1 makes the picture coarse. */
   readonly maxPixelRatio?: number;
 };
 
@@ -25,17 +25,22 @@ const calculateCanvasSize = (cssSize: Size, pixelRatio: number, maxLength: numbe
   };
 };
 
-/** A canvas to draw to, with the depth and MSAA textures that follow its size */
+/**
+ * A canvas to draw to, with the depth and MSAA textures that follow its size. \
+ * Changes of `samples` and `maxPixelRatio` apply from the first pass of a frame.
+ */
 class CanvasTarget {
   readonly canvas: HTMLCanvasElement | OffscreenCanvas;
-  readonly samples: 1 | 4;
-  readonly maxPixelRatio: number;
   /** @internal */
   readonly gpu: Gpu;
 
   private readonly context: GPUCanvasContext;
   private readonly format: GPUTextureFormat;
   private readonly srgbFormat: GPUTextureFormat;
+  private _samples: 1 | 4;
+  private _maxPixelRatio: number;
+  /** Does not change within a frame, because its passes draw over the same textures */
+  private _frameSamples: 1 | 4;
   private depth: GPUTexture | null;
   private multisampled: GPUTexture | null;
   private _isDisposed: boolean;
@@ -49,13 +54,15 @@ class CanvasTarget {
     this.gpu = gpu;
     this.canvas = canvas;
     this.context = context;
-    this.samples = options.samples ?? 4;
-    this.maxPixelRatio = options.maxPixelRatio ?? Infinity;
     this.format = navigator.gpu.getPreferredCanvasFormat();
     this.srgbFormat = `${this.format}-srgb` as GPUTextureFormat;
     this.depth = null;
     this.multisampled = null;
     this._isDisposed = false;
+    this._samples = this._frameSamples = 4;
+    this._maxPixelRatio = Infinity;
+    this.samples = options.samples ?? 4;
+    this.maxPixelRatio = options.maxPixelRatio ?? Infinity;
 
     if (!gpu.isLost) {
       context.configure({device: gpu.device, format: this.format, viewFormats: [this.srgbFormat]});
@@ -66,13 +73,45 @@ class CanvasTarget {
     return this._isDisposed;
   }
 
+  get samples(): 1 | 4 {
+    return this._samples;
+  }
+
+  set samples(samples: 1 | 4) {
+    if (samples !== 1 && samples !== 4) {
+      fail(`CanvasTarget: samples is ${samples}, but WebGPU allows only 1 and 4.`);
+    }
+    this._samples = samples;
+  }
+
+  get maxPixelRatio(): number {
+    return this._maxPixelRatio;
+  }
+
+  set maxPixelRatio(ratio: number) {
+    if (!(ratio > 0)) {
+      fail(`CanvasTarget: maxPixelRatio is ${ratio}, but it must be more than 0.`);
+    }
+    this._maxPixelRatio = ratio;
+  }
+
+  /** @internal */
+  get frameSamples(): 1 | 4 {
+    return this._frameSamples;
+  }
+
+  /** @internal Applies the settings and the displayed size. Must be called only before the first pass of a frame. */
+  prepare(): void {
+    this._frameSamples = this._samples;
+    this.resize();
+  }
+
   /** @internal */
   getFormat(mode: ColorMode): GPUTextureFormat {
     return mode === 'linear' ? this.srgbFormat : this.format;
   }
 
-  /** @internal Fits the canvas to its displayed size. Must be called only before the first pass of a frame. */
-  resize(): void {
+  private resize(): void {
     const {canvas, gpu, maxPixelRatio} = this;
     // an OffscreenCanvas has no displayed size, so its size is left to the user
     if (!('clientWidth' in canvas)) {
@@ -102,7 +141,9 @@ class CanvasTarget {
   createColorAttachment(mode: ColorMode): {view: GPUTextureView; resolveTarget?: GPUTextureView} {
     const format = this.getFormat(mode);
     const canvasView = this.context.getCurrentTexture().createView({format});
-    if (this.samples === 1) {
+    if (this._frameSamples === 1) {
+      this.multisampled?.destroy();
+      this.multisampled = null;
       return {view: canvasView};
     }
     this.multisampled = this.fitTexture(this.multisampled, this.format, [this.srgbFormat]);
@@ -116,8 +157,8 @@ class CanvasTarget {
   }
 
   private fitTexture(texture: GPUTexture | null, format: GPUTextureFormat, viewFormats: GPUTextureFormat[]): GPUTexture {
-    const {width, height} = this.canvas;
-    if (texture && texture.width === width && texture.height === height) {
+    const {canvas: {width, height}, _frameSamples: sampleCount} = this;
+    if (texture && texture.width === width && texture.height === height && texture.sampleCount === sampleCount) {
       return texture;
     }
     texture?.destroy();
@@ -126,7 +167,7 @@ class CanvasTarget {
       size: {width, height},
       format,
       viewFormats,
-      sampleCount: this.samples,
+      sampleCount,
       usage: GPUTextureUsage.RENDER_ATTACHMENT,
     });
   }

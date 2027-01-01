@@ -191,6 +191,61 @@ const checkTexture = async (gpu: Gpu, standard: StandardRenderer): Promise<void>
   });
 };
 
+/** Draws the same canvas while its settings change */
+const checkSettings = async (gpu: Gpu, standard: StandardRenderer): Promise<void> => {
+  const target = createTarget(gpu, 4);
+  const box = BoxFactory.create({size: Vector3.one(), color: WHITE}).instantiate();
+  box.transform.rotation.rotateZ(0.3);
+  const row = Array.from({length: 600}, (_, i): Point => [(i + 0.5) / 600, 0.5]);
+  const countGrays = (samples: 1 | 4, maxPixelRatio = Infinity): [number, boolean] => {
+    target.samples = samples;
+    target.maxPixelRatio = maxPixelRatio;
+    const frame = gpu.beginFrame();
+    const pass = frame.beginPass({target, camera: front, light: noSun, ambient: WHITE, clear: BLACK});
+    standard.draw(pass, [box]);
+    pass.end();
+    frame.submit();
+    const points = row.flatMap(([x]) => [0.4, 0.45, 0.5, 0.55].map((y): Point => [x, y]));
+    const grays = readColors(target, points).filter((color) => color !== '#000000' && color !== '#ffffff').length;
+    return [target.canvas.width, grays > 0];
+  };
+  checks.push({
+    name: 'MSAA and the resolution of a canvas can change',
+    actual: [countGrays(4), countGrays(1), countGrays(4, 1), countGrays(1, 0.5), countGrays(4)],
+    expected: [[600, true], [600, false], [300, true], [150, false], [600, true]],
+  });
+
+  // stripes that go away from the camera, on a ground that is seen from the side
+  const image = await createImage(1024, 1024, (context) => {
+    context.fillRect(0, 0, 1024, 1024);
+    context.fillStyle = '#ffffff';
+    for (let x = 0; x < 1024; x += 16) {
+      context.fillRect(x, 0, 8, 1024);
+    }
+  });
+  const sampler = {...SAMPLER, magFilter: 'linear'} as const;
+  const ground = createSquare({baseColorTexture: {image, sampler}}).instantiate();
+  ground.transform.rotation.rotateX(-Math.PI / 2);
+  ground.transform.scale.set(4, 4, 1);
+  const camera = new PerspectiveCamera({
+    position: new Vector3(0, 0.5, 5), target: new Vector3(0, 0, 0), up: new Vector3(0, 1, 0),
+    verticalFov: Math.PI / 4, near: 0.1, far: 200,
+  });
+  // the far end of the ground, near the horizon
+  const contrasts = [1, 16].map((maxAnisotropy) => {
+    gpu.maxAnisotropy = maxAnisotropy;
+    const frame = gpu.beginFrame();
+    const pass = frame.beginPass({target, camera, light: noSun, ambient: WHITE, clear: BLACK});
+    standard.draw(pass, [ground]);
+    pass.end();
+    frame.submit();
+    const levels = readColors(target, row.slice(200, 400).map(([x]): Point => [x, 0.43])).map((color) => parseInt(color.slice(1, 3), 16));
+    return Math.max(...levels) - Math.min(...levels);
+  });
+  gpu.maxAnisotropy = 1;
+  checks.push({name: `anisotropy keeps stripes sharp (${contrasts})`, actual: contrasts[1] > contrasts[0] + 50, expected: true});
+};
+
 const checkAlpha = async (gpu: Gpu, standard: StandardRenderer): Promise<void> => {
   // the left half is almost transparent, and the right half is opaque
   const image = await createImage(2, 1, (context) => {
@@ -267,7 +322,7 @@ const readShadow = (
   drawCasters: DrawScene,
   drawGround: DrawScene,
   xs: readonly number[],
-  {direction = new Vector3(1, -1, 0), z = 0, radius = 5} = {},
+  {direction = new Vector3(1, -1, 0), z = 0, radius = 5, shadowSamples = 9 as 1 | 9 | 25} = {},
 ): string[] => {
   const light = new DirectionalLight({direction, color: WHITE});
   const camera = new PerspectiveCamera({
@@ -281,7 +336,7 @@ const readShadow = (
   drawCasters(shadowPass);
   drawGround(shadowPass);
   shadowPass.end();
-  const pass = frame.beginPass({target, camera, light, shadow, ambient: BLACK, clear: hex('#ff0000')});
+  const pass = frame.beginPass({target, camera, light, shadow, shadowSamples, ambient: BLACK, clear: hex('#ff0000')});
   drawCasters(pass);
   drawGround(pass);
   pass.end();
@@ -334,11 +389,25 @@ const checkShadow = async (gpu: Gpu, standard: StandardRenderer): Promise<void> 
 
   // a light from the side is where stripes would appear
   const row = Array.from({length: 200}, (_, i) => i / 50 - 2);
-  const stripes = [[1, -1, 0.3], [1, -0.2, 0.7], [0.2, -1, 0.1]].map(([x, y, z]) => {
-    const direction = new Vector3(x, y, z);
-    return new Set([ground, otherGround].flatMap((draw) => readShadow(gpu, () => {}, draw, row, {direction, z: 1}))).size;
+  for (const shadowSamples of [1, 9, 25] as const) {
+    const stripes = [[1, -1, 0.3], [1, -0.2, 0.7], [0.2, -1, 0.1]].map(([x, y, z]) => {
+      const options = {direction: new Vector3(x, y, z), z: 1, shadowSamples};
+      return new Set([ground, otherGround].flatMap((draw) => readShadow(gpu, () => {}, draw, row, options))).size;
+    });
+    checks.push({name: `a surface has no stripes of its own shadow (samples ${shadowSamples})`, actual: stripes, expected: [1, 1, 1]});
+  }
+
+  // around the edge at x = 2, where a pixel of the shadow map is 0.055 long on the ground
+  const edge = Array.from({length: 200}, (_, i) => 1.8 + i / 500);
+  const widths = ([1, 9, 25] as const).map((shadowSamples) => {
+    const colors = readShadow(gpu, box, ground, edge, {shadowSamples, radius: 20});
+    return colors.filter((color) => color !== lit && color !== '#000000').length;
   });
-  checks.push({name: 'a surface has no stripes of its own shadow', actual: stripes, expected: [1, 1, 1]});
+  checks.push({
+    name: `more samples make the edge of a shadow softer (${widths})`,
+    actual: widths[0] < widths[1] && widths[1] < widths[2],
+    expected: true,
+  });
 };
 
 const checkFox = async (gpu: Gpu, standard: StandardRenderer): Promise<void> => {
@@ -418,6 +487,7 @@ const main = async (): Promise<void> => {
   checkManyInstances(gpu, standard);
   await checkTexture(gpu, standard);
   await checkAlpha(gpu, standard);
+  await checkSettings(gpu, standard);
   checkSkin(gpu, standard);
   await checkShadow(gpu, standard);
   await checkFox(gpu, standard);

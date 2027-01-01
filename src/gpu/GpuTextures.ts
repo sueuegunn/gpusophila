@@ -21,13 +21,18 @@ const createLayout = (device: GPUDevice): GPUBindGroupLayout => device.createBin
   ],
 });
 
-const toSamplerDescriptor = ({wrapU, wrapV, magFilter, minFilter, mipmapFilter}: AssetSampler): GPUSamplerDescriptor => ({
+const toSamplerDescriptor = (
+  {wrapU, wrapV, magFilter, minFilter, mipmapFilter}: AssetSampler,
+  maxAnisotropy: number,
+): GPUSamplerDescriptor => ({
   label: 'gpusophila sampler',
   addressModeU: wrapU,
   addressModeV: wrapV,
   magFilter,
   minFilter,
   mipmapFilter: mipmapFilter === 'none' ? 'nearest' : mipmapFilter,
+  // WebGPU allows it only if everything is smooth, and a model that is not wants to show its pixels
+  maxAnisotropy: [magFilter, minFilter, mipmapFilter].every((filter) => filter === 'linear') ? maxAnisotropy : 1,
   lodMaxClamp: mipmapFilter === 'none' ? 0 : 32,
 });
 
@@ -41,6 +46,7 @@ class GpuTextures {
   private readonly images: Map<AssetImage, GPUTexture | null>;
   private readonly bindGroups: Map<AssetTexture | null, TextureBindGroups>;
   private white: GPUTexture | null;
+  private _maxAnisotropy: number;
 
   constructor(device: GPUDevice) {
     this.device = device;
@@ -49,6 +55,19 @@ class GpuTextures {
     this.images = new Map();
     this.bindGroups = new Map();
     this.white = null;
+    this._maxAnisotropy = 1;
+  }
+
+  get maxAnisotropy(): number {
+    return this._maxAnisotropy;
+  }
+
+  set maxAnisotropy(value: number) {
+    if (value !== this._maxAnisotropy) {
+      this._maxAnisotropy = value;
+      // they have the samplers
+      this.bindGroups.clear();
+    }
   }
 
   /** `null` is plain white */
@@ -64,7 +83,7 @@ class GpuTextures {
   private createBindGroups(asset: AssetTexture | null): TextureBindGroups {
     const {device, layout} = this;
     const texture = (asset && this.getTexture(asset.image)) ?? this.getWhite();
-    const sampler = device.createSampler(asset ? toSamplerDescriptor(asset.sampler) : {});
+    const sampler = device.createSampler(asset ? toSamplerDescriptor(asset.sampler, this._maxAnisotropy) : {});
     const create = (format: GPUTextureFormat): GPUBindGroup => device.createBindGroup({
       label: 'gpusophila texture',
       layout,

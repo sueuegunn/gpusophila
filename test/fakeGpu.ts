@@ -22,9 +22,10 @@ const createFakeGpu = (options: GpuOptions = {}) => {
     calls.push({name, args});
     return result(...args);
   };
-  const createTexture = ({size, mipLevelCount = 1}: any) => ({
+  const createTexture = ({size, mipLevelCount = 1, sampleCount = 1}: any) => ({
     ...size,
     mipLevelCount,
+    sampleCount,
     createView: (descriptor: unknown) => ({descriptor}),
     destroy: record('texture.destroy'),
   });

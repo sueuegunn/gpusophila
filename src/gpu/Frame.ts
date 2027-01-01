@@ -46,7 +46,7 @@ class Frame {
       this.assertTarget('beginPass()', shadow);
     }
     if (!this.gpu.isLost && !this.drawnTargets.has(target)) {
-      target.resize();
+      target.prepare();
     }
 
     const {width, height} = target.canvas;
@@ -58,7 +58,7 @@ class Frame {
     const isWhole = rect.width === width && rect.height === height;
     const encoder = this.beginEncoder(target, colorMode, isWhole ? clear : undefined);
     this.pass = new Pass(this, encoder, {
-      color: target.getFormat(colorMode), depth: DEPTH_FORMAT, samples: target.samples, colorMode,
+      color: target.getFormat(colorMode), depth: DEPTH_FORMAT, samples: target.frameSamples, colorMode,
     });
     if (encoder) {
       encoder.setViewport(rect.x, rect.y, rect.width, rect.height, 0, 1);
