@@ -8,7 +8,7 @@ const define = (target: object, name: string, value: unknown): void => {
 
 // constants and objects that exist only in a browser
 define(globalThis, 'GPUBufferUsage', {INDEX: 16, VERTEX: 32, UNIFORM: 64, STORAGE: 128, COPY_DST: 8});
-define(globalThis, 'GPUTextureUsage', {RENDER_ATTACHMENT: 16});
+define(globalThis, 'GPUTextureUsage', {COPY_DST: 2, TEXTURE_BINDING: 4, RENDER_ATTACHMENT: 16});
 define(globalThis, 'GPUShaderStage', {VERTEX: 1, FRAGMENT: 2});
 define(globalThis, 'devicePixelRatio', 1);
 define(globalThis.navigator, 'gpu', {getPreferredCanvasFormat: () => 'bgra8unorm'});
@@ -22,8 +22,9 @@ const createFakeGpu = (options: GpuOptions = {}) => {
     calls.push({name, args});
     return result(...args);
   };
-  const createTexture = ({size}: any) => ({
+  const createTexture = ({size, mipLevelCount = 1}: any) => ({
     ...size,
+    mipLevelCount,
     createView: (descriptor: unknown) => ({descriptor}),
     destroy: record('texture.destroy'),
   });
@@ -38,6 +39,8 @@ const createFakeGpu = (options: GpuOptions = {}) => {
     }),
     queue: {
       submit: record('submit'),
+      writeTexture: record('writeTexture'),
+      copyExternalImageToTexture: record('copyExternalImageToTexture'),
       // copied, because the source is reused
       writeBuffer: (buffer: unknown, offset: number, data: Float32Array, start: number, length: number) => {
         calls.push({name: 'writeBuffer', args: [buffer, offset, data.slice(start, start + length)]});
@@ -54,7 +57,8 @@ const createFakeGpu = (options: GpuOptions = {}) => {
     createBindGroup: record('createBindGroup', (descriptor) => ({descriptor})),
     createPipelineLayout: record('createPipelineLayout', () => ({})),
     createShaderModule: record('createShaderModule', () => ({})),
-    createRenderPipeline: record('createRenderPipeline', (descriptor) => ({descriptor})),
+    createRenderPipeline: record('createRenderPipeline', (descriptor) => ({descriptor, getBindGroupLayout: () => ({})})),
+    createSampler: record('createSampler', () => ({})),
     createCommandEncoder: record('createCommandEncoder', () => ({
       beginRenderPass: record('beginRenderPass', () => passEncoder),
       finish: () => ({}),

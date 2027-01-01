@@ -30,23 +30,22 @@ test('defineStruct() follows the alignment of WGSL', () => {
 
 test('the faces of a box look outward and are counterclockwise', () => {
   const pack = BoxFactory.create({size: new Vector3(2, 4, 6), color: Color.fromHex('#fff')});
-  const {position, indices} = pack.roots[0].mesh!.primitives[0];
-  const vertices = new Float32Array(position.buffer.data.buffer);
+  const {positions, normals, indices} = pack.roots[0].mesh!.primitives[0];
   const order = new Uint16Array(indices.buffer.data.buffer);
-  const vector = (vertex: number, offset: number) => {
-    const [x, y, z] = vertices.subarray(vertex * 6 + offset, vertex * 6 + offset + 3);
+  const vector = (vertex: number, {data}: {data: Uint8Array<ArrayBuffer>}) => {
+    const [x, y, z] = new Float32Array(data.buffer, vertex * 12, 3);
     return new Vector3(x, y, z);
   };
 
   expect(order.length).toBe(36);
   for (let i = 0; i < order.length; i += 3) {
-    const [a, b, c] = [vector(order[i], 0), vector(order[i + 1], 0), vector(order[i + 2], 0)];
-    const normal = vector(order[i], 3);
+    const [a, b, c] = [vector(order[i], positions), vector(order[i + 1], positions), vector(order[i + 2], positions)];
+    const normal = vector(order[i], normals);
     const winding = b.subtract(a).cross(c.subtract(a)).normalize();
     expect(winding.dot(normal)).toBeCloseTo(1);
     expect(a.dot(normal)).toBeGreaterThan(0);
   }
-  expect(Math.max(...vertices.filter((_, i) => i % 6 === 2))).toBe(3);
+  expect(Math.max(...new Float32Array(positions.data.buffer).filter((_, i) => i % 3 === 2))).toBe(3);
 });
 
 test('a camera by right sees the same as the one by up', () => {

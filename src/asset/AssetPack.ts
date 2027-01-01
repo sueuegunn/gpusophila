@@ -7,27 +7,57 @@ type AssetBuffer = {
   readonly data: Uint8Array<ArrayBuffer>;
 };
 
-type AssetAttribute = {
-  readonly buffer: AssetBuffer;
-  readonly format: GPUVertexFormat;
-  readonly byteOffset: number;
-  readonly byteStride: number;
+type AssetImage = {
+  readonly source: ImageBitmap;
+};
+
+type AssetWrap = 'repeat' | 'mirror-repeat' | 'clamp-to-edge';
+type AssetFilter = 'nearest' | 'linear';
+
+type AssetSampler = {
+  readonly wrapU: AssetWrap;
+  readonly wrapV: AssetWrap;
+  readonly magFilter: AssetFilter;
+  readonly minFilter: AssetFilter;
+  /** `none` always uses the original size of the image */
+  readonly mipmapFilter: AssetFilter | 'none';
+};
+
+type AssetTexture = {
+  readonly image: AssetImage;
+  readonly sampler: AssetSampler;
+};
+
+/**
+ * - `opaque`: ignores alpha
+ * - `mask`: draws only where alpha is `alphaCutoff` or more
+ * - `blend`: mixes with what is behind
+ */
+type AlphaMode = 'opaque' | 'mask' | 'blend';
+
+type AssetMaterial = {
+  /** Multiplied by the texture */
+  readonly baseColor: Color;
+  readonly baseColorTexture: AssetTexture | null;
+  readonly alphaMode: AlphaMode;
+  readonly alphaCutoff: number;
+  readonly doubleSided: boolean;
 };
 
 type AssetIndices = {
   readonly buffer: AssetBuffer;
   readonly format: GPUIndexFormat;
-  readonly byteOffset: number;
   readonly count: number;
 };
 
-type AssetMaterial = {
-  readonly baseColor: Color;
-};
-
+/** A list of triangles with one material. The attributes are tightly packed floats. */
 type AssetPrimitive = {
-  readonly position: AssetAttribute;
-  readonly normal: AssetAttribute;
+  /** 3 floats for each vertex */
+  readonly positions: AssetBuffer;
+  /** 3 floats for each vertex */
+  readonly normals: AssetBuffer;
+  /** 2 floats for each vertex */
+  readonly uvs: AssetBuffer;
   readonly indices: AssetIndices;
   readonly material: AssetMaterial;
 };
@@ -42,16 +72,24 @@ type AssetNode = {
   readonly children: readonly AssetNode[];
 };
 
+const collectPrimitives = (nodes: readonly AssetNode[], primitives: Set<AssetPrimitive>): Set<AssetPrimitive> => {
+  for (const {mesh, children} of nodes) {
+    mesh?.primitives.forEach((primitive) => primitives.add(primitive));
+    collectPrimitives(children, primitives);
+  }
+  return primitives;
+};
+
 /** Static data of a model, shared by its instances */
 class AssetPack {
   readonly roots: readonly AssetNode[];
-  /** @internal */
-  readonly buffers: readonly AssetBuffer[];
+  /** @internal Each primitive appears once, even if several nodes have it */
+  readonly primitives: ReadonlySet<AssetPrimitive>;
 
   /** @internal */
-  constructor(roots: readonly AssetNode[], buffers: readonly AssetBuffer[]) {
+  constructor(roots: readonly AssetNode[]) {
     this.roots = roots;
-    this.buffers = buffers;
+    this.primitives = collectPrimitives(roots, new Set());
   }
 
   instantiate(): ModelInstance {
@@ -61,11 +99,16 @@ class AssetPack {
 
 export {AssetPack};
 export type {
-  AssetAttribute,
+  AlphaMode,
   AssetBuffer,
+  AssetFilter,
+  AssetImage,
   AssetIndices,
   AssetMaterial,
   AssetMesh,
   AssetNode,
   AssetPrimitive,
+  AssetSampler,
+  AssetTexture,
+  AssetWrap,
 };

@@ -1,7 +1,7 @@
 import {expect, spyOn, test} from 'bun:test';
 import {Vector3} from 'mathue';
 import {BoxFactory, Color, DirectionalLight, Gpu, PerspectiveCamera, StandardRenderer, Transform} from '../src/index.ts';
-import {AssetPack} from '../src/asset/AssetPack.ts';
+import {AssetPack, type AssetPrimitive} from '../src/asset/AssetPack.ts';
 import {InstanceStruct} from '../src/gpu/InstanceStruct.ts';
 import {createFakeGpu} from './fakeGpu.ts';
 
@@ -57,7 +57,7 @@ test('instances of a pack share a draw call and the GPU buffers, across renderer
     frame.submit();
   }
   expect(fake.callsOf('drawIndexed')).toEqual([[36, 3, 0, 0, 0], [36, 3, 0, 0, 0]]);
-  expect(fake.callsOf('createBuffer').filter(([{label}]) => label === 'gpusophila asset')).toHaveLength(2);
+  expect(fake.callsOf('createBuffer').filter(([{label}]) => label === 'gpusophila asset')).toHaveLength(4);
 });
 
 test('a draw is split where the winding changes and where a buffer is full', () => {
@@ -81,7 +81,7 @@ test('child nodes follow their parents and the instance', () => {
   const {mesh} = fake.pack.roots[0];
   const at = (x: number) => new Transform(new Vector3(x, 0, 0));
   const child = {transform: at(1), mesh, children: []};
-  const pack = new AssetPack([{transform: at(10), children: [child]}], []);
+  const pack = new AssetPack([{transform: at(10), children: [child]}]);
   const instance = pack.instantiate();
   instance.transform.position.set(100, 0, 0);
 
@@ -93,8 +93,54 @@ test('child nodes follow their parents and the instance', () => {
   expect(sentPositions(fake)).toEqual([111]);
 });
 
+test('materials that blend are drawn last, in the order of the instances', () => {
+  const fake = setup();
+  const [{mesh}] = fake.pack.roots;
+  const solid = mesh!.primitives[0];
+  const withAlpha = (alphaMode: 'mask' | 'blend') => ({...solid, material: {...solid.material, alphaMode}});
+  const createInstance = (x: number, primitives: AssetPrimitive[]) => {
+    const instance = new AssetPack([{transform: new Transform(), mesh: {primitives}, children: []}]).instantiate();
+    instance.transform.position.set(x, 0, 0);
+    return instance;
+  };
+  const glass = createInstance(1, [withAlpha('blend'), solid]);
+  const box = createInstance(2, [withAlpha('mask')]);
+
+  const frame = fake.gpu.beginFrame();
+  const pass = frame.beginPass(fake.passOptions);
+  fake.standard.draw(pass, [glass, box]);
+  pass.end();
+  frame.submit();
+  expect(sentPositions(fake)).toEqual([1, 2, 1]);
+  const pipelines = fake.callsOf('setPipeline').map(([{descriptor}]) => [descriptor.label, descriptor.depthStencil.depthWriteEnabled]);
+  expect(pipelines).toEqual([
+    ['gpusophila standard opaque', true], ['gpusophila standard mask', true], ['gpusophila standard blend', false],
+  ]);
+});
+
+test('an image is uploaded once with its mipmaps, and destroyed by release()', () => {
+  const fake = setup();
+  const solid = fake.pack.roots[0].mesh!.primitives[0];
+  const image = {source: {width: 8, height: 4} as ImageBitmap};
+  const sampler = {wrapU: 'repeat', wrapV: 'repeat', magFilter: 'linear', minFilter: 'linear', mipmapFilter: 'none'} as const;
+  const withTexture = () => ({...solid, material: {...solid.material, baseColorTexture: {image, sampler}}});
+  const pack = new AssetPack([{transform: new Transform(), mesh: {primitives: [withTexture(), withTexture()]}, children: []}]);
+
+  const frame = fake.gpu.beginFrame();
+  const pass = frame.beginPass(fake.passOptions);
+  fake.standard.draw(pass, [pack.instantiate()]);
+  pass.end();
+  frame.submit();
+  expect(fake.callsOf('copyExternalImageToTexture')).toHaveLength(1);
+  const [[descriptor]] = fake.callsOf('createTexture').filter(([{label}]) => label === 'gpusophila asset');
+  expect(descriptor.mipLevelCount).toBe(4);
+  fake.gpu.release(pack);
+  expect(fake.callsOf('texture.destroy')).toHaveLength(1);
+});
+
 test('the canvas follows its displayed size, and its textures are recreated only then', () => {
   const fake = setup();
+  const canvasTextures = () => fake.callsOf('createTexture').filter(([{label}]) => label.includes('canvas'));
   const drawFrame = () => {
     const frame = fake.gpu.beginFrame();
     frame.beginPass(fake.passOptions).end();
@@ -103,12 +149,12 @@ test('the canvas follows its displayed size, and its textures are recreated only
   drawFrame();
   drawFrame();
   expect([fake.canvas.width, fake.canvas.height]).toEqual([400, 200]);
-  expect(fake.callsOf('createTexture')).toHaveLength(2);
+  expect(canvasTextures()).toHaveLength(2);
 
   Object.assign(fake.canvas, {clientWidth: 500});
   drawFrame();
   expect(fake.canvas.width).toBe(500);
-  expect(fake.callsOf('createTexture')).toHaveLength(4);
+  expect(canvasTextures()).toHaveLength(4);
   expect(fake.callsOf('texture.destroy')).toHaveLength(2);
 });
 
@@ -136,7 +182,7 @@ test('release() waits for the frame in progress', () => {
   expect(() => fake.standard.draw(pass, [box])).toThrow('released');
   pass.end();
   frame.submit();
-  expect(fake.callsOf('buffer.destroy')).toHaveLength(2);
+  expect(fake.callsOf('buffer.destroy')).toHaveLength(4);
 });
 
 test('mistakes are reported at the line of the call', () => {

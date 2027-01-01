@@ -30,10 +30,12 @@ const passEncoder = nothing(
   'draw', 'drawIndexed', 'end',
 );
 const device = {
-  ...objects('createBindGroupLayout', 'createBindGroup', 'createPipelineLayout', 'createShaderModule', 'createRenderPipeline'),
+  ...objects(
+    'createBindGroupLayout', 'createBindGroup', 'createPipelineLayout', 'createShaderModule', 'createRenderPipeline', 'createSampler',
+  ),
   limits: {maxTextureDimension2D: 8192},
   lost: new Promise(() => {}),
-  queue: nothing('submit', 'writeBuffer'),
+  queue: nothing('submit', 'writeBuffer', 'writeTexture'),
   createTexture: () => texture,
   createBuffer: ({size}) => ({getMappedRange: () => new ArrayBuffer(size), unmap() {}, destroy() {}}),
   createCommandEncoder: () => ({beginRenderPass: () => passEncoder, finish: () => ({})}),

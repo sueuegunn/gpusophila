@@ -22,8 +22,10 @@ class ModelInstance {
 
   /** Parents come before their children */
   private readonly poses: NodePose[];
-  /** @internal The order is the same for every instance of a pack */
+  /** @internal Those that blend come last. The order is the same for every instance of a pack. */
   readonly renderables: readonly Renderable[];
+  /** @internal Index of the first renderable that blends */
+  readonly blendStart: number;
 
   /** @internal */
   constructor(pack: AssetPack) {
@@ -46,7 +48,10 @@ class ModelInstance {
       visit(root, null);
     }
     this.poses = poses;
-    this.renderables = renderables;
+    const blends = ({primitive}: Renderable): boolean => primitive.material.alphaMode === 'blend';
+    const solids = renderables.filter((renderable) => !blends(renderable));
+    this.renderables = [...solids, ...renderables.filter(blends)];
+    this.blendStart = solids.length;
   }
 
   /** @internal */

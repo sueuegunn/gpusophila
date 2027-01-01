@@ -1,22 +1,13 @@
 import {Matrix3, Matrix4} from 'mathue';
-import type {AssetPrimitive} from '../asset/AssetPack.ts';
+import type {AssetMaterial, AssetPrimitive} from '../asset/AssetPack.ts';
 import type {ModelInstance} from '../asset/ModelInstance.ts';
-import type {Color} from '../Color.ts';
-import {DEPTH_FORMAT} from '../gpu/CanvasTarget.ts';
 import {writeColor, type ColorMode} from '../gpu/colorMode.ts';
-import {getFragmentConstants} from '../gpu/commonWgsl.ts';
 import type {Gpu} from '../gpu/Gpu.ts';
 import {InstanceStruct} from '../gpu/InstanceStruct.ts';
 import type {Pass} from '../gpu/Pass.ts';
 import {fail} from '../log.ts';
-import {STANDARD_WGSL} from './standardWgsl.ts';
+import {StandardPipelines} from './StandardPipelines.ts';
 
-type LayoutKeys = {
-  readonly normally: string;
-  readonly mirrored: string;
-};
-
-const LABEL = 'gpusophila standard';
 const INSTANCE_FLOATS = InstanceStruct.byteSize / 4;
 
 // reused by every draw, to allocate nothing in the render loop
@@ -42,7 +33,7 @@ const updateModelMatrix = (instance: ModelInstance, renderableIndex: number): bo
 };
 
 /** Writes the record of one individual from `modelMatrix` */
-const writeInstance = (out: Float32Array, offset: number, baseColor: Color, colorMode: ColorMode): void => {
+const writeInstance = (out: Float32Array, offset: number, material: AssetMaterial, colorMode: ColorMode): void => {
   const {offsets} = InstanceStruct;
   out.set(modelMatrix.elements, offset + offsets.model);
 
@@ -56,7 +47,8 @@ const writeInstance = (out: Float32Array, offset: number, baseColor: Color, colo
     out[start + 2] = elements[column * 3 + 2];
     out[start + 3] = 0;
   }
-  writeColor(out, offset + offsets.baseColor, baseColor, colorMode);
+  writeColor(out, offset + offsets.baseColor, material.baseColor, colorMode);
+  out[offset + offsets.alphaCutoff] = material.alphaCutoff;
 };
 
 /** Returns the end of the consecutive instances that share a pack with instances[start] */
@@ -75,21 +67,19 @@ const findPackEnd = (instances: readonly ModelInstance[], start: number): number
  */
 class StandardRenderer {
   private readonly gpu: Gpu;
-  /** pass format -> vertex layout -> pipeline */
-  private readonly pipelines: Map<string, Map<string, GPURenderPipeline>>;
-  private readonly layoutKeys: WeakMap<AssetPrimitive, LayoutKeys>;
-  private module: GPUShaderModule | null;
+  private readonly pipelines: StandardPipelines;
   private _isDisposed: boolean;
 
   constructor(gpu: Gpu) {
     this.gpu = gpu;
-    this.pipelines = new Map();
-    this.layoutKeys = new WeakMap();
-    this.module = null;
+    this.pipelines = new StandardPipelines(gpu);
     this._isDisposed = false;
   }
 
-  /** Draws the instances in order, as they are at the time of this call */
+  /**
+   * Draws the instances as they are at the time of this call. \
+   * Materials that blend are drawn last, in the order of the array, so sort their instances from far to near.
+   */
   draw(pass: Pass, instances: readonly ModelInstance[]): void {
     this.assertDrawable(pass, instances);
     if (!pass.encoder || this.gpu.isLost) {
@@ -99,12 +89,31 @@ class StandardRenderer {
     for (const instance of instances) {
       instance.updatePose();
     }
+    this.drawSolids(pass, pass.encoder, instances);
+    this.drawBlends(pass, pass.encoder, instances);
+  }
+
+  /** The depth makes their order irrelevant, so they are drawn before everything that blends */
+  private drawSolids(pass: Pass, encoder: GPURenderPassEncoder, instances: readonly ModelInstance[]): void {
     let start = 0;
     while (start < instances.length) {
       const end = findPackEnd(instances, start);
-      const {renderables} = instances[start];
-      for (let index = 0; index < renderables.length; index++) {
-        this.drawPrimitive(pass, pass.encoder, instances, start, end, index);
+      const {blendStart} = instances[start];
+      for (let index = 0; index < blendStart; index++) {
+        this.drawPrimitive(pass, encoder, instances, start, end, index);
+      }
+      start = end;
+    }
+  }
+
+  private drawBlends(pass: Pass, encoder: GPURenderPassEncoder, instances: readonly ModelInstance[]): void {
+    let start = 0;
+    while (start < instances.length) {
+      const {blendStart, renderables} = instances[start];
+      // with two or more, one draw call for each primitive would mix up the order of the instances
+      const end = renderables.length - blendStart > 1 ? start + 1 : findPackEnd(instances, start);
+      for (let index = blendStart; index < renderables.length; index++) {
+        this.drawPrimitive(pass, encoder, instances, start, end, index);
       }
       start = end;
     }
@@ -137,18 +146,21 @@ class StandardRenderer {
     end: number,
     renderableIndex: number,
   ): void {
-    this.bindGeometry(encoder, instances[start].renderables[renderableIndex].primitive);
+    this.bindPrimitive(pass, encoder, instances[start].renderables[renderableIndex].primitive);
     let next = start;
     while (next < end) {
       next = this.drawRun(pass, encoder, instances, next, end, renderableIndex);
     }
   }
 
-  private bindGeometry(encoder: GPURenderPassEncoder, {position, normal, indices}: AssetPrimitive): void {
+  private bindPrimitive(pass: Pass, encoder: GPURenderPassEncoder, primitive: AssetPrimitive): void {
     const {resources} = this.gpu;
-    encoder.setVertexBuffer(0, resources.getBuffer(position.buffer), position.byteOffset);
-    encoder.setVertexBuffer(1, resources.getBuffer(normal.buffer), normal.byteOffset);
-    encoder.setIndexBuffer(resources.getBuffer(indices.buffer), indices.format, indices.byteOffset);
+    const {positions, normals, uvs, indices, material} = primitive;
+    encoder.setVertexBuffer(0, resources.getBuffer(positions));
+    encoder.setVertexBuffer(1, resources.getBuffer(normals));
+    encoder.setVertexBuffer(2, resources.getBuffer(uvs));
+    encoder.setIndexBuffer(resources.getBuffer(indices.buffer), indices.format);
+    encoder.setBindGroup(2, resources.textures.getBindGroup(material.baseColorTexture, pass.colorMode));
   }
 
   /**
@@ -165,86 +177,31 @@ class StandardRenderer {
   ): number {
     const {instanceArena} = this.gpu;
     const {primitive} = instances[start].renderables[renderableIndex];
-    const {baseColor} = primitive.material;
+    const {material, indices} = primitive;
 
     const isMirrored = updateModelMatrix(instances[start], renderableIndex);
     const first = instanceArena.allocate();
     const {data, bindGroup} = instanceArena.current;
-    writeInstance(data, first * INSTANCE_FLOATS, baseColor, pass.colorMode);
+    writeInstance(data, first * INSTANCE_FLOATS, material, pass.colorMode);
 
     let next = start + 1;
     while (
       next < end && !instanceArena.isFull &&
       updateModelMatrix(instances[next], renderableIndex) === isMirrored
     ) {
-      writeInstance(data, instanceArena.allocate() * INSTANCE_FLOATS, baseColor, pass.colorMode);
+      writeInstance(data, instanceArena.allocate() * INSTANCE_FLOATS, material, pass.colorMode);
       next++;
     }
 
-    encoder.setPipeline(this.getPipeline(pass, primitive, isMirrored));
+    encoder.setPipeline(this.pipelines.get(pass, material, isMirrored));
     encoder.setBindGroup(1, bindGroup);
-    encoder.drawIndexed(primitive.indices.count, next - start, 0, 0, first);
+    encoder.drawIndexed(indices.count, next - start, 0, 0, first);
     return next;
-  }
-
-  private getPipeline(pass: Pass, primitive: AssetPrimitive, isMirrored: boolean): GPURenderPipeline {
-    let pipelines = this.pipelines.get(pass.formatKey);
-    if (!pipelines) {
-      pipelines = new Map();
-      this.pipelines.set(pass.formatKey, pipelines);
-    }
-
-    const key = this.getLayoutKey(primitive, isMirrored);
-    let pipeline = pipelines.get(key);
-    if (!pipeline) {
-      pipeline = this.createPipeline(pass, primitive, isMirrored);
-      pipelines.set(key, pipeline);
-    }
-    return pipeline;
-  }
-
-  /** Kept for each primitive, because building a string allocates memory */
-  private getLayoutKey(primitive: AssetPrimitive, isMirrored: boolean): string {
-    let keys = this.layoutKeys.get(primitive);
-    if (!keys) {
-      const {position, normal} = primitive;
-      const normally = `${position.format}:${position.byteStride}|${normal.format}:${normal.byteStride}`;
-      keys = {normally, mirrored: `${normally}|mirrored`};
-      this.layoutKeys.set(primitive, keys);
-    }
-    return isMirrored ? keys.mirrored : keys.normally;
-  }
-
-  private createPipeline(pass: Pass, {position, normal}: AssetPrimitive, isMirrored: boolean): GPURenderPipeline {
-    const {device, passArena, instanceArena} = this.gpu;
-    this.module ??= device.createShaderModule({label: LABEL, code: STANDARD_WGSL});
-    const {module} = this;
-    return device.createRenderPipeline({
-      label: LABEL,
-      layout: device.createPipelineLayout({label: LABEL, bindGroupLayouts: [passArena.layout, instanceArena.layout]}),
-      vertex: {
-        module,
-        buffers: [position, normal].map(({format, byteStride}, shaderLocation) => ({
-          arrayStride: byteStride,
-          attributes: [{shaderLocation, format, offset: 0}],
-        })),
-      },
-      fragment: {
-        module,
-        constants: getFragmentConstants(pass.colorMode),
-        targets: [{format: pass.colorFormat}],
-      },
-      // mirroring turns the front of a triangle clockwise
-      primitive: {topology: 'triangle-list', cullMode: 'back', frontFace: isMirrored ? 'cw' : 'ccw'},
-      depthStencil: {format: DEPTH_FORMAT, depthWriteEnabled: true, depthCompare: 'less'},
-      multisample: {count: pass.samples},
-    });
   }
 
   dispose(): void {
     this._isDisposed = true;
     this.pipelines.clear();
-    this.module = null;
   }
 }
 
