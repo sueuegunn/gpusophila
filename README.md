@@ -14,7 +14,7 @@ Built on top of [mathue](https://github.com/sueuegunn/mathue).
 ## Documents
 
 - [Guide](docs/guide.md): how to use it, and the rules for speed
-- Examples: [a box](examples/box/main.ts) and [glTF models](examples/fox/main.ts)
+- [Demo](demo/scenes): one file for each feature
 
 ## Development
 
@@ -24,5 +24,5 @@ Requires [Bun](https://bun.sh), and [Node.js](https://nodejs.org) to measure mem
 bun install
 bun run check # typecheck, test, build and measure memory allocation
 bun run check:browser # check what is drawn in Chrome
-bun run example # serve the examples
+bun run demo # show each feature in the browser
 ```

@@ -2,7 +2,51 @@
 
 How to use gpusophila, and the rules that decide whether your code is correct and fast. The library decides *how* to draw. You decide *what* to draw, *when*, and *in which order*.
 
-Complete programs are in [examples/box/main.ts](../examples/box/main.ts) and [examples/fox/main.ts](../examples/fox/main.ts).
+## A complete program
+
+```ts
+import {Vector3} from 'mathue';
+import {Color, DirectionalLight, GltfLoader, Gpu, PerspectiveCamera, StandardRenderer} from 'gpusophila';
+
+const main = async (): Promise<void> => {
+  const gpu = await Gpu.request();
+  const foxPack = await GltfLoader.load('/fox.glb');
+  if (!gpu || !foxPack) {
+    return; // the reason is in the console
+  }
+
+  const screen = gpu.createCanvasTarget(document.querySelector('canvas')!);
+  const standard = new StandardRenderer(gpu);
+  const fox = foxPack.instantiate();
+  const camera = new PerspectiveCamera({
+    position: new Vector3(0, 90, 260),
+    target: new Vector3(0, 30, 0),
+    up: new Vector3(0, 1, 0),
+    verticalFov: Math.PI / 4,
+    near: 1,
+    far: 1000,
+  });
+  const light = new DirectionalLight({direction: new Vector3(-1, -2, -2), color: Color.linear(1, 1, 1)});
+  const clear = Color.fromHex('#f8fafc');
+  const duration = foxPack.getAnimationDuration('Walk');
+
+  const render = (milliseconds: number): void => {
+    fox.applyAnimation('Walk', (milliseconds / 1000) % duration);
+
+    const frame = gpu.beginFrame();
+    const pass = frame.beginPass({target: screen, clear, camera, light});
+    standard.draw(pass, [fox]);
+    pass.end();
+    frame.submit();
+    requestAnimationFrame(render);
+  };
+  requestAnimationFrame(render);
+};
+
+void main();
+```
+
+More are in [demo/scenes](../demo/scenes), one file for each feature.
 
 ## What you manage
 
@@ -60,7 +104,19 @@ for (const {camera, viewport} of views) {
 
 ## glTF
 
-`GltfLoader.load()` reads the default scene of a `.gltf` or `.glb` file: nodes, meshes, base colors and their textures, samplers, `doubleSided` and `alphaMode`. Skins, animations, morph targets, vertex colors and other textures are not supported yet. The console tells what was ignored.
+`GltfLoader.load()` reads the default scene of a `.gltf` or `.glb` file: nodes, meshes, base colors and their textures, samplers, `doubleSided`, `alphaMode`, skins and animations. Morph targets, vertex colors and other textures are not supported yet. The console tells what was ignored.
+
+## Animation
+
+```ts
+fox.applyAnimation('Walk', seconds % foxPack.getAnimationDuration('Walk'));
+```
+
+- The pose depends only on the name and the time. Nothing remains of the previous animation, and instances do not affect each other.
+- **You manage the time.** It does not loop by itself: before the first keyframe and after the last one, the pose does not change. To change the speed, add up the time yourself instead of multiplying it, or the pose jumps.
+- `foxPack.animationNames` lists the names. An unknown name throws an error. Animations without a name are `animation0` and so on, and a repeated name gets its index, such as `Walk#3`.
+- Call it once for each instance in a frame, before `draw()`. Skip it for what is not visible.
+- Mixing two animations is not supported yet.
 
 ## Transparency
 
