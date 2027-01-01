@@ -87,7 +87,7 @@ frame.submit();
 
 | Option | Meaning | Default |
 |---|---|---|
-| `target` | Where to draw | Required |
+| `target` | Where to draw: a canvas, or a framebuffer to change the picture with a [screen shader](#screen-shaders) | Required |
 | `camera` | One for each pass. Its aspect ratio follows the viewport. | Required |
 | `light` | The sun. `intensity: 0` turns it off, which makes things dark. | Required |
 | `shadow` | See [Shadows](#shadows) | None |
@@ -244,13 +244,16 @@ These are all the names that you may use. They keep their meaning in later versi
 | `gs_read_name(uv)`, `gs_Texels_name` | Reads your [framebuffer](#framebuffers), and the type of what it returns |
 | `gs_Texels` | What `write()` returns |
 | `name[index]`, `gs_Item_name` | Your storage buffer, and the type of its items |
+| `gs_sample_name(uv)` | The same as `gs_read_name(uv)`, but blends the 4 nearest pixels. Only for framebuffers without 32-bit floats. |
+| `gs_Pixel` | In a [screen shader](#screen-shaders): `uv` from 0 to 1 from the top left, `pixel`, which is a `vec2u`, and `size`, which is a `vec2f` of the pixels of the target |
+| `gs_createColor(color)` | In a screen shader: a `gs_Output` of a `vec3f` |
 | `gs_Output` | `color`, with its alpha |
 | `gs_createOutput(surface)` | What `StandardRenderer` would draw. Change only what you need. |
 | `gs_getLight(surface)` | All light that reaches the surface, with shadows. **Use this unless you need only a part of it**, because lights added to the library later will be included. |
 | `gs_getSunlight(surface)`, `gs_getAmbient()` | Each part of the light |
 | `gs_getViewDirection(position)` | Direction from a position in the world to the camera, with a length of 1. In a shadow pass, to the sun. |
 
-`create()` throws at mistakes in WGSL, with the line in your code. It also throws at what would break in later versions: `@group` and `@binding`, `override`, `gs_Output(...)` instead of `gs_createOutput(surface)`, and your own names that begin with `gs_`.
+`create()` throws at mistakes in WGSL, with the line in your code. It also throws at what would break in later versions: `@group` and `@binding`, `override`, `gs_Output(...)` instead of `gs_createOutput(surface)` or `gs_createColor(color)`, and your own names that begin with `gs_`.
 
 See [demo/scenes/water.ts](../demo/scenes/water.ts) and [demo/scenes/grass.ts](../demo/scenes/grass.ts).
 
@@ -321,7 +324,46 @@ Here a fox behind the pillar is seen through it as a mesh of pixels, because its
 - `gs_read_name(uv)` returns the pixel at that place without blending it with its neighbors.
 - A framebuffer can not be read while a pass draws to it. To use the previous picture, keep two and swap them.
 - With `size: screen`, it follows the size of the canvas. The pass always covers the whole framebuffer, so if the pass that reads has a `viewport`, `screenUv` is still that of the whole canvas.
-- Textures have one sample for each pixel, so the edges of what depends on them are not smoothed by MSAA.
+- Textures have one sample for each pixel, so the edges of what depends on them are not smoothed by MSAA. `samples: 4` turns it on, but it blends the numbers at the edges, so use it only for colors. 32-bit floats can not have it.
+- `scale` makes each side smaller than the canvas of `size`, such as `scale: 0.5`.
+
+## Screen shaders
+
+A `ScreenShader` decides every pixel of a canvas or a framebuffer with your own WGSL. Use it to change a whole picture, such as for bloom, fog or color grading. It needs no camera, no light and no models.
+
+To read the picture of a scene, draw it to a framebuffer whose only texture is `rgba16float`. `beginPass()` takes it as `target`, and every renderer, shadows and ambient occlusion work as on a canvas.
+
+```ts
+const Light = {color: 'rgba16float'} as const;
+const scene = gpu.createFramebuffer({size: screen, textures: Light, samples: 4});
+
+const grade = await ScreenShader.create(gpu, {
+  uniforms: {exposure: 'f32'},
+  textures: {scene: Light},
+  fragment: `
+    fn shade(pixel: gs_Pixel) -> gs_Output {
+      let color = gs_read_scene(pixel.uv).color.rgb * gs_uniforms.exposure;
+      return gs_createColor(color / (color + 1.0)); // brings bright colors under 1
+    }`,
+});
+
+// in each frame
+const pass = frame.beginPass({target: scene, camera, light, clear});
+standard.draw(pass, instances);
+pass.end();
+frame.runScreen(grade, {target: screen, uniforms: {exposure: 1.5}, textures: {scene}});
+```
+
+- **Colors are linear, and may be brighter than 1** until they reach the canvas, which cuts them at 1. So a shader can find what shines.
+- **Call `frame.runScreen()` between passes.** It replaces every pixel of the target. A later `beginPass()` of the same target without `clear` is drawn over it, such as for a user interface.
+- To write to a framebuffer, give `target` to `create()` and use `fn write(pixel: gs_Pixel) -> gs_Texels`, as in [Framebuffers](#framebuffers).
+- A shader can not read what it writes to. To repeat a blur, use two framebuffers in turn.
+- **Blur in small framebuffers** with `scale`, and enlarge the result with `gs_sample_name(uv)`, which blends neighbors. `gs_read_name(uv)` would show large squares.
+- **If the scene is in a framebuffer, create the canvas with `samples: 1`**, because the edges are already smoothed in the framebuffer. MSAA takes 4 times the memory of each texture.
+- A framebuffer keeps only linear colors, so `colorMode` of its passes must be `linear`. With `occlusion`, `scale` must be 1.
+- On some GPUs, edges smoothed by MSAA are a little brighter in a framebuffer than on a canvas, because the GPU averages the samples of a canvas in sRGB.
+
+[demo/scenes/bloom.ts](../demo/scenes/bloom.ts) is a complete bloom that you can copy.
 
 ## Compute shaders and storage buffers
 
@@ -396,6 +438,7 @@ Players often want to choose these. All of them can change at any time, and the 
 | Setting | What it changes | Default |
 |---|---|---|
 | `screen.samples` | MSAA, which smooths the edges of shapes: 1 (off) or 4. WebGPU has no others. | 4 |
+| `samples` of `createFramebuffer()` | The same for what is drawn to a framebuffer. To change it, create another one. | 1 |
 | `screen.maxPixelRatio` | Resolution. Less than 1 makes the picture coarse and fast. | No limit |
 | `gpu.maxAnisotropy` | Sharpness of textures seen from the side, such as the ground: 1 (off) to 16. Textures with a `NEAREST` filter ignore it. | 1 |
 | `shadowSamples` of `beginPass()` | Softness of the edges of shadows: 1, 9 or 25 | 9 |

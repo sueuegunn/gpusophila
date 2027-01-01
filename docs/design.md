@@ -42,6 +42,7 @@
 | `ShadowMap` | `gpu.createShadowMap({size})` | `shadowMap.dispose()` |
 | `AmbientOcclusion` | `gpu.createAmbientOcclusion(screen)` | `occlusion.dispose()` |
 | `Framebuffer` | `gpu.createFramebuffer({size, textures})` | `framebuffer.dispose()` |
+| `ScreenShader`、`ComputeShader` | `await ScreenShader.create(gpu, {...})` | 要らない |
 | `AssetPack` | `BoxFactory.create()`、`await GltfLoader.load(url)`（失敗は `null`） | `gpu.release(pack)` |
 | `ModelInstance` | `pack.instantiate()` | 要らない |
 | レンダラー | `new StandardRenderer(gpu)` | `standard.dispose()` |
@@ -131,10 +132,22 @@
 - **書く関数は `shade` でなく `write`**: 色でなく数を返すので、`colorMode` の変換を掛けない。半透明は数を混ぜても意味がないので描かない
 - **専用のパス `beginFramebufferPass()` で描く**: 画面のパスと必要なものが違うため。光は省略でき、省略すると暗い
 - **`clear` は全部の値が要る**: 省略を 0 とみなすと、深度では「一番手前」になり、すべてが黙って隠れる
-- **読むときは補間しない**: 深度や番号は、隣と混ぜると意味のない値になる
+- **読み方は2つに分ける**: `gs_read_名前` は補間しない。深度や番号は、隣と混ぜると意味のない値になる。色を滑らかに広げるときは `gs_sample_名前` を使う。32bit の形式は GPU が混ぜられないので、使うと例外にする
+- **MSAA は初期値で切り、`samples: 4` で付ける**: 輪郭で値を混ぜるので、数を書く用途では意味のない値になるため
 - **例外にするもの**: 宣言の違い、描いている最中に読むこと、一度も描いていないものを読むこと、`target` のないレンダラーで描くこと
 - **検出できないもの**: 隠す側の描き忘れ。ガイドに書く
-- **未実装**: 画面全体に掛けるシェーダー（ブルームなど）、補間する読み方、`viewport`
+- **未実装**: `viewport`
+
+## 画面全体に掛けるシェーダー
+
+- **`frame.runScreen()` としてパスの外で呼ぶ**: カメラも光も要らないため。`frame.compute()` と同じ形で、呼んだ順に前の結果が見える。全画素を置き換える
+- **普段の絵は `beginPass()` でフレームバッファーに描く**: 標準のレンダラー、影、アンビエントオクルージョンが、書き換えずに使える。渡せるのは `rgba16float` が1枚のものだけで、1 を超える明るさを残す。別の種類の描画先は増やさない
+- **フレームバッファーでは `colorMode` は `linear` だけ**: 読む側のシェーダーに、色の目盛りが伝わらないため
+- **フレームで最初の `beginPass()` が黒で塗るのは、canvas と同じ**: 同じメソッドの決まりを、描画先で変えない
+- **関数の名前は `ShaderRenderer` と同じ `shade` と `write`**: 引数の型だけが `gs_Pixel` になる
+- **ブルームなどの効果はライブラリに入れない**: にじみ方や明るさの丸め方は作品ごとに違うため。写して使える見本を `demo/scenes/bloom.ts` に置く
+- **MSAA の輪郭の色は、canvas に直接描くときと少し違うことがある**: canvas の平均を sRGB のまま取る GPU があるため。フレームバッファーは常にリニアで平均する
+- **未実装**: 下の絵に重ねる描き方、`viewport`
 
 ## アンビエントオクルージョン
 
