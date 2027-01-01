@@ -87,4 +87,48 @@ const MARKS = {
     }`,
 } as const;
 
-export {LIGHTS, MARKS, MOVE, Mark, STRIPED, TINTED, VIEW_DIRECTION};
+const Scene = {depth: 'r32float', priority: 'r8unorm', place: 'rg16float', color: 'rgba8unorm'} as const;
+
+const RECORD = {
+  uniforms: {priority: 'f32'},
+  target: Scene,
+  fragment: `
+    fn write(surface: gs_Surface) -> gs_Texels {
+      var texels: gs_Texels;
+      texels.depth = surface.depth;
+      texels.priority = gs_uniforms.priority / 255.0;
+      texels.place = surface.position.xy;
+      texels.color = surface.color;
+      return texels;
+    }`,
+} as const;
+
+const GHOST = {
+  uniforms: {priority: 'f32'},
+  textures: {scene: Scene},
+  fragment: `
+    fn shade(surface: gs_Surface) -> gs_Output {
+      let front = gs_read_scene(surface.screenUv);
+      if (front.depth < surface.depth) {
+        // every other pixel, in a row
+        // rounded, because 8 bits do not keep exactly the number that was written
+        if (gs_uniforms.priority <= round(front.priority * 255.0) || surface.pixel.x % 2u == 0u) {
+          discard;
+        }
+      }
+      return gs_createOutput(surface);
+    }`,
+} as const;
+
+const READ = {
+  textures: {scene: Scene},
+  fragment: `
+    fn shade(surface: gs_Surface) -> gs_Output {
+      let texels = gs_read_scene(surface.screenUv);
+      var output = gs_createOutput(surface);
+      output.color = vec4f(texels.place.x, texels.priority, texels.color.b, 1.0);
+      return output;
+    }`,
+} as const;
+
+export {GHOST, LIGHTS, MARKS, MOVE, Mark, READ, RECORD, Scene, STRIPED, TINTED, VIEW_DIRECTION};

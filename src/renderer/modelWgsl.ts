@@ -1,4 +1,5 @@
 import {PASS_WGSL} from '../gpu/commonWgsl.ts';
+import {FORMATS, type FramebufferTextures} from '../gpu/Framebuffer.ts';
 import {COPY_BITS, InstanceStruct, MAX_COPIES} from '../gpu/InstanceStruct.ts';
 
 type ModelShader = {
@@ -6,8 +7,10 @@ type ModelShader = {
   readonly inputs?: string;
   /** Whether the code of the user has `moveVertex()` */
   readonly hasVertex?: boolean;
-  /** Whether the code of the user has `shade()` */
+  /** Whether the code of the user has `shade()`, or `write()` if there is a target */
   readonly hasFragment?: boolean;
+  /** What the code of the user writes instead of a color */
+  readonly target?: FramebufferTextures | undefined;
 };
 
 // Names that begin with gs_ are public, and listed in docs/guide.md. Their meaning must not change.
@@ -27,6 +30,9 @@ struct gs_Surface {
   uv: vec2f,
   color: vec4f,
   copyIndex: u32,
+  depth: f32,
+  screenUv: vec2f,
+  pixel: vec2u,
 }
 
 struct gs_Output {
@@ -142,20 +148,33 @@ fn gs_internal_skinnedVertexMain(
 }
 `;
 
-const createFragmentWgsl = (hasHook: boolean): string => /* wgsl */`
-// Discards what a mask cuts out
-fn gs_internal_getColor(input: gs_internal_VertexOutput, isFront: bool) -> vec4f {
-  let instance = gs_internal_getInstance(input.instanceIndex);
+const SURFACE_WGSL = /* wgsl */`
+fn gs_internal_getSurface(input: gs_internal_VertexOutput, isFront: bool) -> gs_Surface {
   var surface: gs_Surface;
   surface.position = input.worldPosition;
   // the back of a double-sided surface is lit from its own side
   surface.normal = normalize(input.normal) * select(-1.0, 1.0, isFront);
   surface.uv = input.uv;
   surface.copyIndex = gs_internal_getCopyIndex(input.instanceIndex);
-  surface.color = instance.baseColor * textureSample(gs_internal_baseColorTexture, gs_internal_baseColorSampler, input.uv);
+  surface.color = gs_internal_getInstance(input.instanceIndex).baseColor * textureSample(gs_internal_baseColorTexture, gs_internal_baseColorSampler, input.uv);
 
-  let output = ${hasHook ? 'shade' : 'gs_createOutput'}(surface);
-  if (gs_internal_IS_MASK && output.color.a < instance.alphaCutoff) {
+  // in a fragment shader, the position is in pixels and its z is the depth
+  surface.depth = input.position.z;
+  surface.screenUv = input.position.xy / gs_internal_pass.targetSize;
+  surface.pixel = vec2u(input.position.xy);
+  return surface;
+}
+
+fn gs_internal_isCut(input: gs_internal_VertexOutput, alpha: f32) -> bool {
+  return gs_internal_IS_MASK && alpha < gs_internal_getInstance(input.instanceIndex).alphaCutoff;
+}
+`;
+
+const createFragmentWgsl = (hasHook: boolean): string => /* wgsl */`
+// Discards what a mask cuts out
+fn gs_internal_getColor(input: gs_internal_VertexOutput, isFront: bool) -> vec4f {
+  let output = ${hasHook ? 'shade' : 'gs_createOutput'}(gs_internal_getSurface(input, isFront));
+  if (gs_internal_isCut(input, output.color.a)) {
     discard;
   }
   return output.color;
@@ -174,14 +193,39 @@ fn gs_internal_fragmentMain(input: gs_internal_VertexOutput, @builtin(front_faci
 }
 `;
 
+/** Writes what the user decides to the textures of a framebuffer */
+const createWriteWgsl = (target: FramebufferTextures): string => {
+  const entries = Object.entries(target).map(([name, format]) => ({name, type: FORMATS[format].type}));
+  return /* wgsl */`
+struct gs_Texels {
+${entries.map(({name, type}) => `  ${name}: ${type},`).join('\n')}
+}
+
+struct gs_internal_Targets {
+${entries.map(({type}, index) => `  @location(${index}) target${index}: ${type},`).join('\n')}
+}
+
+@fragment
+fn gs_internal_writeMain(input: gs_internal_VertexOutput, @builtin(front_facing) isFront: bool) -> gs_internal_Targets {
+  let surface = gs_internal_getSurface(input, isFront);
+  if (gs_internal_isCut(input, surface.color.a)) {
+    discard;
+  }
+  let texels = write(surface);
+  return gs_internal_Targets(${entries.map(({name}) => `texels.${name}`).join(', ')});
+}
+`;
+};
+
 /** Code that draws models, which comes after the code of the user */
-const createModelWgsl = ({inputs = '', hasVertex = false, hasFragment = false}: ModelShader = {}): string => [
+const createModelWgsl = ({inputs = '', hasVertex = false, hasFragment = false, target}: ModelShader = {}): string => [
   inputs,
   PASS_WGSL,
   PUBLIC_WGSL,
   INPUT_WGSL,
   createVertexWgsl(hasVertex),
-  createFragmentWgsl(hasFragment),
+  SURFACE_WGSL,
+  target ? createWriteWgsl(target) : createFragmentWgsl(hasFragment),
 ].join('\n');
 
 export {createModelWgsl};

@@ -1,5 +1,5 @@
 // Runs in Chrome by `bun run check:browser`. Draws each scene, and sends the colors of its pixels to the script.
-import {Matrix4, Vector3} from 'mathue';
+import {Matrix4, Vector2, Vector3, Vector4} from 'mathue';
 import {
   BoxFactory, Color, ComputeShader, DirectionalLight, GltfLoader, Gpu, PerspectiveCamera, ShaderRenderer, StandardRenderer, Transform,
   type Camera, type CanvasTarget, type ColorMode, type ModelInstance, type Pass, type PassOptions,
@@ -7,7 +7,7 @@ import {
 import {AssetPack, type AssetImage, type AssetMaterial, type AssetSampler} from '../../src/asset/AssetPack.ts';
 import {toFloatBuffer, toIndices} from '../../src/asset/buffers.ts';
 import {PlaneRenderer} from './PlaneRenderer.ts';
-import {LIGHTS, MARKS, MOVE, Mark, STRIPED, TINTED, VIEW_DIRECTION} from './customShaders.ts';
+import {GHOST, LIGHTS, MARKS, MOVE, Mark, READ, RECORD, Scene, STRIPED, TINTED, VIEW_DIRECTION} from './customShaders.ts';
 
 type Point = readonly [x: number, y: number];
 type Check = {readonly name: string; readonly actual: unknown; readonly expected: unknown};
@@ -432,6 +432,7 @@ const checkShader = async (gpu: Gpu, standard: StandardRenderer): Promise<void> 
   await checkShaderMistakes(gpu);
   await checkCompute(gpu, draw);
   await checkCopies(gpu, standard);
+  await checkFramebuffer(gpu, standard);
 };
 
 const checkShaderUniforms = async (gpu: Gpu, standard: StandardRenderer, draw: Draw, box: ModelInstance): Promise<void> => {
@@ -542,6 +543,65 @@ const checkCompute = async (gpu: Gpu, draw: Draw): Promise<void> => {
   const code = 'fn compute(index: u32) {\n  marks[index].y = 1.0;\n}';
   const message = await ComputeShader.create(gpu, {buffers: MOVE.buffers, code}).then(() => 'no error', String);
   checks.push({name: `a mistake in a compute shader throws (${message})`, actual: message.includes('the compute code, line 2:'), expected: true});
+};
+
+/** A box behind a pillar, which a shader may draw in front of it */
+const checkFramebuffer = async (gpu: Gpu, standard: StandardRenderer): Promise<void> => {
+  const [record, ghost, reader] = await Promise.all([ShaderRenderer.create(gpu, RECORD), ShaderRenderer.create(gpu, GHOST), ShaderRenderer.create(gpu, READ)]);
+  const pillar = BoxFactory.create({size: Vector3.one(), color: hex('#14b8a6')}).instantiate();
+  const behind = BoxFactory.create({size: new Vector3(4, 1, 1), color: hex('#ef4444')}).instantiate();
+  behind.transform.position.set(0, 0, -2);
+  for (const samples of [1, 4] as const) {
+    const target = createTarget(gpu, samples);
+    const scene = gpu.createFramebuffer({size: target, textures: Scene});
+    const clear = {depth: 1, priority: 0, place: new Vector2(0, 0), color: new Vector4(0, 0, 0, 0)};
+    const common = {target, camera: front, light: sun, ambient: BLACK};
+    const write = (frame: ReturnType<Gpu['beginFrame']>): void => {
+      const pass = frame.beginFramebufferPass({target: scene, camera: front, clear});
+      record.draw(pass, [pillar], {uniforms: {priority: 100}});
+      pass.end();
+    };
+    const read = (priority: number, z = -2): string[] => {
+      behind.transform.position.set(0, 0, z);
+      const frame = gpu.beginFrame();
+      write(frame);
+      const pass = frame.beginPass({...common, clear: WHITE});
+      standard.draw(pass, [pillar]);
+      pass.end();
+      const next = frame.beginPass(common);
+      ghost.draw(next, [behind], {uniforms: {priority}, textures: {scene}});
+      next.end();
+      frame.submit();
+      const {width} = target.canvas;
+      // two pixels next to each other on the pillar, and one beside it
+      return readColors(target, [[0.5 + 0.5 / width, 0.5], [0.5 + 1.5 / width, 0.5], [0.3, 0.5]]);
+    };
+    const [green, red] = ['#14b8a6', '#ef4444'];
+    checks.push({
+      name: `a framebuffer decides what is seen through a pillar (samples ${samples})`,
+      actual: {higher: read(200), lower: read(50), same: read(100), nearer: read(50, 2)},
+      expected: {higher: [green, red, red], lower: [green, green, red], same: [green, green, red], nearer: [red, red, red]},
+    });
+
+    behind.transform.position.set(0, 0, 0);
+    behind.transform.scale.set(1, 1, 1.1);
+    const frame = gpu.beginFrame();
+    write(frame);
+    const pass = frame.beginPass({...common, colorMode: 'srgb'});
+    reader.draw(pass, [behind], {textures: {scene}});
+    pass.end();
+    frame.submit();
+    behind.transform.scale.set(1, 1, 1);
+    // x = 0.25 on the front of the pillar
+    const point: Point = [0.5 + 0.25 / (4.5 * 2 * Math.tan(Math.PI / 8) * 1.5), 0.5];
+    const blue = Math.round(hex('#14b8a6').b * 255);
+    checks.push({
+      name: `every texture of a framebuffer keeps its own numbers (samples ${samples})`,
+      actual: readColors(target, [point])[0].replace(/^#(3f|40|41)/, '#40'),
+      expected: `#4064${blue.toString(16)}`,
+    });
+    scene.dispose();
+  }
 };
 
 /** One copy must look the same as the instance, whatever was drawn before it */

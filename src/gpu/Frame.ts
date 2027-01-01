@@ -1,7 +1,10 @@
-import type {Color} from '../Color.ts';
+import {Vector3} from 'mathue';
+import {Color} from '../Color.ts';
+import {DirectionalLight} from '../light/DirectionalLight.ts';
 import {fail} from '../log.ts';
 import {DEPTH_FORMAT, type CanvasTarget} from './CanvasTarget.ts';
 import {toAttachmentColor, type ColorMode} from './colorMode.ts';
+import type {Framebuffer, FramebufferPassOptions, FramebufferTextures} from './Framebuffer.ts';
 import type {Gpu} from './Gpu.ts';
 import {
   Pass, PASS_BYTE_STRIDE, PassStruct, writePassUniforms, writeShadowPassUniforms, type PassOptions,
@@ -12,10 +15,16 @@ import type {UniformFields} from '../shader/fields.ts';
 import type {BufferDeclarations} from '../shader/ShaderInputs.ts';
 import {toPixelRect, type Viewport} from './Viewport.ts';
 
+type FrameTarget = CanvasTarget | ShadowMap | Framebuffer;
+
 const WHOLE: Viewport = {x: 0, y: 0, width: 1, height: 1};
 const BLACK: GPUColorDict = {r: 0, g: 0, b: 0, a: 1};
 
-const SHADOW_PASS_FORMAT = {color: null, depth: SHADOW_FORMAT, samples: 1, colorMode: 'linear'} as const;
+const SHADOW_PASS_FORMAT = {kind: 'shadow', color: null, depth: SHADOW_FORMAT, samples: 1, colorMode: 'linear'} as const;
+
+const FRAMEBUFFER_PASS_FORMAT = {kind: 'framebuffer', color: null, depth: DEPTH_FORMAT, samples: 1, colorMode: 'linear'} as const;
+
+const NO_LIGHT = new DirectionalLight({direction: new Vector3(0, -1, 0), color: Color.linear(0, 0, 0), intensity: 0});
 
 const uniforms = new Float32Array(PassStruct.byteSize / 4);
 
@@ -24,6 +33,8 @@ class Frame {
   readonly gpu: Gpu;
   /** `null` if the device was lost */
   private readonly encoder: GPUCommandEncoder | null;
+  /** Targets whose settings and size are fixed for this frame */
+  private readonly preparedTargets: Set<CanvasTarget>;
   /** Targets that already have a picture of this frame */
   private readonly drawnTargets: Set<CanvasTarget>;
   private pass: Pass | null;
@@ -33,6 +44,7 @@ class Frame {
   constructor(gpu: Gpu) {
     this.gpu = gpu;
     this.encoder = gpu.isLost ? null : gpu.device.createCommandEncoder({label: 'gpusophila frame'});
+    this.preparedTargets = new Set();
     this.drawnTargets = new Set();
     this.pass = null;
     this._isSubmitted = false;
@@ -48,21 +60,19 @@ class Frame {
     if (shadow) {
       this.assertTarget('beginPass()', shadow);
     }
-    if (!this.gpu.isLost && !this.drawnTargets.has(target)) {
-      target.prepare();
-    }
+    this.prepareTarget(target);
 
     const {width, height} = target.canvas;
     const rect = toPixelRect(viewport, width, height);
     const aspect = Math.max(1, rect.width) / Math.max(1, rect.height);
     // checks the camera and the light even if nothing is drawn
-    writePassUniforms(uniforms, options, aspect, colorMode);
+    writePassUniforms(uniforms, options, target.canvas, aspect, colorMode);
 
     const isWhole = rect.width === width && rect.height === height;
     const encoder = this.beginEncoder(target, colorMode, isWhole ? clear : undefined);
-    this.pass = new Pass(this, encoder, {
-      color: target.getFormat(colorMode), depth: DEPTH_FORMAT, samples: target.frameSamples, colorMode,
-    });
+    this.pass = new Pass(this, encoder, {format: {
+      kind: 'screen', color: target.getFormat(colorMode), depth: DEPTH_FORMAT, samples: target.frameSamples, colorMode,
+    }});
     if (encoder) {
       encoder.setViewport(rect.x, rect.y, rect.width, rect.height, 0, 1);
       encoder.setScissorRect(rect.x, rect.y, rect.width, rect.height);
@@ -99,8 +109,39 @@ class Frame {
       // a texture can not be read while it is drawn to
       this.bindUniforms(encoder, null);
     }
-    this.pass = new Pass(this, encoder, SHADOW_PASS_FORMAT);
+    this.pass = new Pass(this, encoder, {format: SHADOW_PASS_FORMAT});
     return this.pass;
+  }
+
+  /** Draws with renderers that have a `target`, for the shaders of later passes to read. It always covers the whole framebuffer. */
+  beginFramebufferPass<Textures extends FramebufferTextures>(options: FramebufferPassOptions<Textures>): Pass {
+    const {target, clear, light = NO_LIGHT, shadow = null} = options;
+    const name = 'beginFramebufferPass()';
+    this.assertCanBegin(name, target);
+    if (shadow) {
+      this.assertTarget(name, shadow);
+    }
+    if (target.screen) {
+      this.assertTarget(name, target.screen);
+      this.prepareTarget(target.screen);
+    }
+    const {width, height} = target.pixels;
+    writePassUniforms(uniforms, {...options, light, clear: undefined}, target.pixels, width / height, 'linear');
+    const clearColors = target.toClearColors(clear);
+
+    const encoder = this.gpu.isLost || !this.encoder ? null : this.encoder.beginRenderPass(target.createAttachments(clearColors));
+    if (encoder) {
+      this.bindUniforms(encoder, shadow);
+    }
+    this.pass = new Pass(this, encoder, {format: FRAMEBUFFER_PASS_FORMAT, framebuffer: target});
+    return this.pass;
+  }
+
+  private prepareTarget(target: CanvasTarget): void {
+    if (!this.gpu.isLost && !this.preparedTargets.has(target)) {
+      this.preparedTargets.add(target);
+      target.prepare();
+    }
   }
 
   /**
@@ -120,7 +161,7 @@ class Frame {
     }
   }
 
-  private assertCanBegin(name: string, target: CanvasTarget | ShadowMap): void {
+  private assertCanBegin(name: string, target: FrameTarget): void {
     this.assertBetweenPasses(name);
     this.assertTarget(name, target);
   }
@@ -134,12 +175,12 @@ class Frame {
     }
   }
 
-  private assertTarget(name: string, target: CanvasTarget | ShadowMap): void {
+  private assertTarget(name: string, target: FrameTarget): void {
     if (target.gpu !== this.gpu) {
-      fail(`${name}: the target or the shadow map was created by another Gpu. Create it with the same Gpu.`);
+      fail(`${name}: the target, or something that the pass uses, was created by another Gpu. Create it with the same Gpu.`);
     }
     if (target.isDisposed) {
-      fail(`${name}: the target or the shadow map has already been disposed.`);
+      fail(`${name}: the target, or something that the pass uses, has already been disposed.`);
     }
   }
 

@@ -2,6 +2,7 @@ import {Matrix3, Matrix4} from 'mathue';
 import type {AssetPrimitive} from '../asset/AssetPack.ts';
 import type {ModelInstance, Renderable} from '../asset/ModelInstance.ts';
 import {writeColor, type ColorMode} from '../gpu/colorMode.ts';
+import {getTexturesKey} from '../gpu/Framebuffer.ts';
 import type {Gpu} from '../gpu/Gpu.ts';
 import {InstanceStruct, MAX_COPIES} from '../gpu/InstanceStruct.ts';
 import type {Pass} from '../gpu/Pass.ts';
@@ -71,12 +72,14 @@ class ModelDrawer {
   private readonly gpu: Gpu;
   private readonly shader: ModelShaderModule;
   private readonly pipelines: ModelPipelines;
+  private readonly targetKey: string | null;
   private _isDisposed: boolean;
 
   constructor(gpu: Gpu, shader: ModelShaderModule) {
     this.gpu = gpu;
     this.shader = shader;
     this.pipelines = new ModelPipelines(gpu, shader);
+    this.targetKey = shader.target ? getTexturesKey(shader.target) : null;
     this._isDisposed = false;
   }
 
@@ -102,7 +105,7 @@ class ModelDrawer {
       writeBones(this.gpu.frameData.bones, instance);
     }
     this.drawSolids(pass, encoder, instances);
-    if (!pass.isShadow) {
+    if (pass.format.kind === 'screen') {
       this.drawBlends(pass, encoder, instances);
     }
   }
@@ -113,7 +116,7 @@ class ModelDrawer {
     instance.updatePose();
     writeBones(bones, instance);
     // those that blend are the last of the renderables
-    const end = pass.isShadow ? this.getBlendStart(instance) : instance.renderables.length;
+    const end = pass.format.kind === 'screen' ? instance.renderables.length : this.getBlendStart(instance);
     for (let index = 0; index < end; index++) {
       const renderable = instance.renderables[index];
       const {primitive, skin} = renderable;
@@ -176,6 +179,22 @@ class ModelDrawer {
     if (pass.isEnded || pass.frame.isSubmitted) {
       fail(`${name}.draw(): the pass has already ended. Call draw() before pass.end().`);
     }
+    this.assertSameTarget(pass);
+  }
+
+  /** Throws if the shader and the pass do not write the same things */
+  private assertSameTarget({framebuffer}: Pass): void {
+    const {shader: {name}, targetKey} = this;
+    if (targetKey === (framebuffer?.texturesKey ?? null)) {
+      return;
+    }
+    if (targetKey === null) {
+      fail(`${name}.draw(): this pass draws to a framebuffer, but the renderer does not. Draw the same instances with a ShaderRenderer that has \`target\`.`);
+    }
+    if (!framebuffer) {
+      fail(`${name}.draw(): the renderer writes to a framebuffer. Use it in a pass of frame.beginFramebufferPass().`);
+    }
+    fail(`${name}.draw(): the framebuffer has {${framebuffer.texturesKey}}, but the target of the renderer is {${targetKey}}. Use the same object for both.`);
   }
 
   private assertNotReleased({pack}: ModelInstance): void {

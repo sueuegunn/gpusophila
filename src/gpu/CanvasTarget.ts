@@ -1,5 +1,6 @@
 import {fail} from '../log.ts';
 import type {ColorMode} from './colorMode.ts';
+import {fitTexture} from './fitTexture.ts';
 import type {Gpu} from './Gpu.ts';
 
 type CanvasTargetOptions = {
@@ -146,29 +147,20 @@ class CanvasTarget {
       this.multisampled = null;
       return {view: canvasView};
     }
-    this.multisampled = this.fitTexture(this.multisampled, this.format, [this.srgbFormat]);
+    this.multisampled = this.fit(this.multisampled, this.format, [this.srgbFormat]);
     return {view: this.multisampled.createView({format}), resolveTarget: canvasView};
   }
 
   /** @internal */
   createDepthView(): GPUTextureView {
-    this.depth = this.fitTexture(this.depth, DEPTH_FORMAT, []);
+    this.depth = this.fit(this.depth, DEPTH_FORMAT, []);
     return this.depth.createView();
   }
 
-  private fitTexture(texture: GPUTexture | null, format: GPUTextureFormat, viewFormats: GPUTextureFormat[]): GPUTexture {
+  private fit(texture: GPUTexture | null, format: GPUTextureFormat, viewFormats: GPUTextureFormat[]): GPUTexture {
     const {canvas: {width, height}, _frameSamples: sampleCount} = this;
-    if (texture && texture.width === width && texture.height === height && texture.sampleCount === sampleCount) {
-      return texture;
-    }
-    texture?.destroy();
-    return this.gpu.device.createTexture({
-      label: `gpusophila canvas ${format}`,
-      size: {width, height},
-      format,
-      viewFormats,
-      sampleCount,
-      usage: GPUTextureUsage.RENDER_ATTACHMENT,
+    return fitTexture(this.gpu.device, texture, {
+      label: `gpusophila canvas ${format}`, width, height, format, viewFormats, sampleCount, usage: GPUTextureUsage.RENDER_ATTACHMENT,
     });
   }
 

@@ -5,6 +5,7 @@ import type {DirectionalLight} from '../light/DirectionalLight.ts';
 import {fail} from '../log.ts';
 import type {CanvasTarget} from './CanvasTarget.ts';
 import {writeColor, type ColorMode} from './colorMode.ts';
+import type {Framebuffer} from './Framebuffer.ts';
 import type {Frame} from './Frame.ts';
 import {writeDirection, type ShadowMap} from './ShadowMap.ts';
 import {UNIFORM_BYTE_STRIDE, alignUp, defineStruct} from './struct.ts';
@@ -31,6 +32,8 @@ type PassOptions = {
   readonly colorMode?: ColorMode;
 };
 
+type Size = {readonly width: number; readonly height: number};
+
 const PassStruct = defineStruct('gs_internal_Pass', {
   // of the sun in a shadow pass, so that the same vertex shader draws both
   viewProjection: 'mat4x4f',
@@ -42,6 +45,8 @@ const PassStruct = defineStruct('gs_internal_Pass', {
   lightColor: 'vec4f',
   ambient: 'vec4f',
   clearColor: 'vec4f',
+  // pixels of what the pass draws to
+  targetSize: 'vec2f',
   // pixels of each side, or 0 if there are no shadows
   shadowSize: 'f32',
   // in the world
@@ -62,7 +67,7 @@ const direction = Vector3.zero();
 /** Reach for each number of samples, which make a square */
 const SHADOW_REACHES: Readonly<Record<number, number>> = {1: 0, 9: 1, 25: 2};
 
-const writeShadow = (out: Float32Array, {shadow, shadowSamples = 9}: PassOptions): void => {
+const writeShadow = (out: Float32Array, {shadow, shadowSamples = 9}: Pick<PassOptions, 'shadow' | 'shadowSamples'>): void => {
   const {offsets} = PassStruct;
   if (!shadow) {
     out[offsets.shadowSize] = 0;
@@ -90,7 +95,13 @@ const writeEye = (out: Float32Array, matrix: Matrix4): void => {
   }
 };
 
-const writePassUniforms = (out: Float32Array, options: PassOptions, aspect: number, mode: ColorMode): void => {
+const writePassUniforms = (
+  out: Float32Array,
+  options: Omit<PassOptions, 'target'>,
+  {width, height}: Size,
+  aspect: number,
+  mode: ColorMode,
+): void => {
   const {camera, light, ambient = DEFAULT_AMBIENT, clear = BLACK} = options;
   const {offsets} = PassStruct;
   camera.writeViewProjection(aspect, viewProjection);
@@ -102,6 +113,8 @@ const writePassUniforms = (out: Float32Array, options: PassOptions, aspect: numb
   writeColor(out, offsets.lightColor, light.color, mode, light.intensity);
   writeColor(out, offsets.ambient, ambient, mode);
   writeColor(out, offsets.clearColor, clear, mode);
+  out[offsets.targetSize] = width;
+  out[offsets.targetSize + 1] = height;
   writeShadow(out, options);
 };
 
@@ -111,15 +124,24 @@ const writeShadowPassUniforms = (out: Float32Array, target: ShadowMap): void => 
   out.set(target.viewProjection.elements, offsets.viewProjection);
   writeEye(out, target.viewProjection);
   out.set(target.direction.elements, offsets.lightDirection);
+  out[offsets.targetSize] = out[offsets.targetSize + 1] = target.size;
 };
 
 /** What a pipeline must agree with */
 type PassFormat = {
-  /** `null` in a shadow pass, which has only depth */
+  /** `shadow` has only depth */
+  readonly kind: 'screen' | 'shadow' | 'framebuffer';
+  /** `null` unless it is a screen */
   readonly color: GPUTextureFormat | null;
   readonly depth: GPUTextureFormat;
   readonly samples: number;
   readonly colorMode: ColorMode;
+};
+
+type PassParts = {
+  readonly format: PassFormat;
+  /** What a pass of this kind draws to */
+  readonly framebuffer?: Framebuffer;
 };
 
 /** Drawings that share a target, a camera and a light */
@@ -130,17 +152,20 @@ class Pass {
   readonly encoder: GPURenderPassEncoder | null;
   /** @internal */
   readonly format: PassFormat;
+  /** @internal */
+  readonly framebuffer: Framebuffer | null;
   /** @internal Pipelines with the same key fit this pass */
   readonly formatKey: string;
 
   private _isEnded: boolean;
 
   /** @internal */
-  constructor(frame: Frame, encoder: GPURenderPassEncoder | null, format: PassFormat) {
+  constructor(frame: Frame, encoder: GPURenderPassEncoder | null, {format, framebuffer}: PassParts) {
     this.frame = frame;
     this.encoder = encoder;
     this.format = format;
-    this.formatKey = `${format.color}|${format.samples}|${format.colorMode}`;
+    this.framebuffer = framebuffer ?? null;
+    this.formatKey = `${format.kind}|${framebuffer?.texturesKey ?? format.color}|${format.samples}|${format.colorMode}`;
     this._isEnded = false;
   }
 
@@ -150,7 +175,7 @@ class Pass {
 
   /** Whether this draws the depth seen from the light, and no colors */
   get isShadow(): boolean {
-    return this.format.color === null;
+    return this.format.kind === 'shadow';
   }
 
   get isEnded(): boolean {

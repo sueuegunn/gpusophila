@@ -39,6 +39,7 @@ const createFakeGpu = (options: GpuOptions = {}, shaderMessages: readonly Partia
   const device = {
     limits: {
       maxTextureDimension2D: 8192, maxStorageBuffersPerShaderStage: 8, maxComputeWorkgroupsPerDimension: 65535,
+      maxSampledTexturesPerShaderStage: 16, maxColorAttachments: 8, maxColorAttachmentBytesPerSample: 32,
       maxStorageBufferBindingSize: 2 ** 27, maxBufferSize: 2 ** 28,
     },
     lost: new Promise<GPUDeviceLostInfo>((resolve) => {

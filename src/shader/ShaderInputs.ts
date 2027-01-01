@@ -1,4 +1,5 @@
 import type {ColorMode} from '../gpu/colorMode.ts';
+import {FORMATS, checkTextures, getTexturesKey, type Framebuffer, type FramebufferTextures} from '../gpu/Framebuffer.ts';
 import type {Gpu} from '../gpu/Gpu.ts';
 import {getLayoutKey, type StorageBuffer, type StorageFields} from '../gpu/StorageBuffer.ts';
 import {UNIFORM_BYTE_STRIDE, alignUp, defineStruct} from '../gpu/struct.ts';
@@ -21,13 +22,22 @@ type BufferValues<Buffers extends BufferDeclarations> = {
 };
 
 /** What to give to a shader each time it runs. What was not declared can be left out. */
-type ShaderInputValues<Uniforms extends UniformFields, Buffers extends BufferDeclarations> =
+type ShaderInputValues<Uniforms extends UniformFields, Buffers extends BufferDeclarations, Textures extends TextureDeclarations = None> =
   ([keyof Uniforms] extends [never] ? {readonly uniforms?: None} : {readonly uniforms: UniformValues<Uniforms>}) &
-  ([keyof Buffers] extends [never] ? {readonly buffers?: None} : {readonly buffers: BufferValues<Buffers>});
+  ([keyof Buffers] extends [never] ? {readonly buffers?: None} : {readonly buffers: BufferValues<Buffers>}) &
+  ([keyof Textures] extends [never] ? {readonly textures?: None} : {readonly textures: TextureValues<Textures>});
+
+/** Framebuffers by their names in the shader */
+type TextureDeclarations = Readonly<Record<string, FramebufferTextures>>;
+
+type TextureValues<Textures extends TextureDeclarations> = {
+  readonly [Name in keyof Textures]: Framebuffer<Textures[Name]>;
+};
 
 type AnyInputValues = {
   readonly uniforms?: Readonly<Record<string, unknown>>;
   readonly buffers?: Readonly<Record<string, StorageBuffer | undefined>>;
+  readonly textures?: Readonly<Record<string, Framebuffer | undefined>>;
 };
 
 type ShaderInputsOptions = {
@@ -36,22 +46,30 @@ type ShaderInputsOptions = {
   readonly uniforms?: UniformFields;
   readonly internalUniforms?: Readonly<Record<string, 'f32'>>;
   readonly buffers?: BufferDeclarations;
+  readonly textures?: TextureDeclarations;
   /** Number of the bind group */
   readonly group: number;
   readonly visibility: GPUShaderStageFlags;
   /** Storage buffers that the library itself uses in the same stage */
   readonly reservedBuffers: number;
+  /** The same for textures */
+  readonly reservedTextures?: number;
 };
 
 type Binding = {readonly name: string; readonly access: 'read' | 'write'; readonly layoutKey: string};
 
+type TextureBinding = {readonly name: string; readonly texturesKey: string; readonly textures: FramebufferTextures};
+
 type CachedBindGroup = {
   readonly chunkIndex: number;
   readonly buffers: readonly StorageBuffer[];
+  readonly framebuffers: readonly Framebuffer[];
+  /** Of each framebuffer, which change with its size */
+  readonly views: readonly (readonly GPUTextureView[])[];
   readonly bindGroup: GPUBindGroup;
 };
 
-/** Uniforms and storage buffers that a user declares for one shader, in one bind group */
+/** Uniforms, storage buffers and framebuffers that a user declares for one shader, in one bind group */
 class ShaderInputs {
   /** Declares everything in WGSL */
   readonly wgsl: string;
@@ -68,10 +86,12 @@ class ShaderInputs {
   private readonly bindings: readonly Binding[];
   /** What the last `bind()` received, in the order of the bindings */
   private readonly current: StorageBuffer[];
+  private readonly textureBindings: readonly TextureBinding[];
+  private readonly currentFramebuffers: Framebuffer[];
   private cache: CachedBindGroup[];
 
   constructor(gpu: Gpu, options: ShaderInputsOptions) {
-    const {owner, uniforms = {}, internalUniforms = {}, buffers = {}, group} = options;
+    const {owner, uniforms = {}, internalUniforms = {}, buffers = {}, textures = {}, group} = options;
     const declaredBy = `${owner}.create()`;
     this.gpu = gpu;
     this.owner = owner;
@@ -79,12 +99,15 @@ class ShaderInputs {
       structName: 'gs_internal_Uniforms', declaredBy, usedBy: `${owner}: uniforms`, internalFields: internalUniforms,
     });
     this.bindings = Object.entries(buffers).map(([name, {fields, access}]) => ({name, access, layoutKey: getLayoutKey(fields)}));
+    this.textureBindings = Object.entries(textures).map(([name, contents]) => ({name, textures: contents, texturesKey: getTexturesKey(contents)}));
     this.checkBindings(declaredBy, options.reservedBuffers);
+    this.checkTextureBindings(declaredBy, options.reservedTextures ?? 0);
     this.offsets = this.writer ? [0] : [];
     this.uniformStart = 0;
     this.current = [];
+    this.currentFramebuffers = [];
     this.cache = [];
-    this.wgsl = this.createWgsl(buffers, group);
+    this.wgsl = this.createWgsl(buffers, group) + this.createTextureWgsl(group);
     this.layout = this.createLayout(options.visibility);
   }
 
@@ -104,6 +127,43 @@ class ShaderInputs {
     }
   }
 
+  private checkTextureBindings(declaredBy: string, reservedTextures: number): void {
+    const {limits} = this.gpu.device;
+    const max = limits.maxSampledTexturesPerShaderStage - reservedTextures;
+    let count = 0;
+    for (const {name, textures} of this.textureBindings) {
+      checkName(declaredBy, name);
+      checkTextures(`${declaredBy}: textures.${name}`, textures, limits);
+      count += Object.keys(textures).length;
+    }
+    if (count > max) {
+      fail(`${declaredBy}: there are ${count} textures, but this GPU allows ${max}.`);
+    }
+  }
+
+  /** Declares a function for each framebuffer, which reads all of its textures at a place */
+  private createTextureWgsl(group: number): string {
+    let binding = this.bindings.length + 1;
+    return this.textureBindings.map(({name, textures}) => {
+      const entries = Object.entries(textures).map(([member, format]) => ({member, ...FORMATS[format], texture: `gs_internal_texture${binding}`, binding: binding++}));
+      const declarations = entries.map(({texture, binding: number}) => `@group(${group}) @binding(${number}) var ${texture}: texture_2d<f32>;`);
+      const reads = entries.map(({member, texture, swizzle}) => `  texels.${member} = textureLoad(${texture}, place, 0).${swizzle};`);
+      return `
+struct gs_Texels_${name} {
+${entries.map(({member, type}) => `  ${member}: ${type},`).join('\n')}
+}
+${declarations.join('\n')}
+fn gs_read_${name}(uv: vec2f) -> gs_Texels_${name} {
+  let size = vec2f(textureDimensions(${entries[0].texture}));
+  let place = vec2u(clamp(uv * size, vec2f(0.0), size - 1.0));
+  var texels: gs_Texels_${name};
+${reads.join('\n')}
+  return texels;
+}
+`;
+    }).join('');
+  }
+
   private createWgsl(buffers: BufferDeclarations, group: number): string {
     const uniforms = this.writer
       ? `${this.writer.wgsl}@group(${group}) @binding(0) var<uniform> gs_uniforms: gs_internal_Uniforms;\n`
@@ -116,22 +176,29 @@ class ShaderInputs {
   }
 
   private createLayout(visibility: GPUShaderStageFlags): GPUBindGroupLayout | null {
-    const {writer, bindings} = this;
-    if (!writer && bindings.length === 0) {
+    const {writer, bindings, textureBindings} = this;
+    if (!writer && bindings.length + textureBindings.length === 0) {
       return null;
     }
     const entries = bindings.map(({access}, index): GPUBindGroupLayoutEntry => {
       return {binding: index + 1, visibility, buffer: {type: access === 'write' ? 'storage' : 'read-only-storage'}};
     });
+    for (const {textures} of textureBindings) {
+      for (const _ of Object.keys(textures)) {
+        // 32-bit floats can not be filtered
+        entries.push({binding: entries.length + 1, visibility, texture: {sampleType: 'unfilterable-float'}});
+      }
+    }
     if (writer) {
       entries.push({binding: 0, visibility, buffer: {type: 'uniform', hasDynamicOffset: true, minBindingSize: writer.byteSize}});
     }
     return this.gpu.device.createBindGroupLayout({label: `gpusophila ${this.owner}`, entries});
   }
 
-  /** Writes the uniforms, and returns what to bind with `offsets` */
-  bind(values: AnyInputValues | undefined, mode: ColorMode): GPUBindGroup {
+  /** Writes the uniforms, and returns what to bind with `offsets`. `drawn` is what the pass draws to. */
+  bind(values: AnyInputValues | undefined, mode: ColorMode, drawn: Framebuffer | null = null): GPUBindGroup {
     this.collectBuffers(values?.buffers);
+    this.collectFramebuffers(values?.textures, drawn);
     const {uniforms: arena} = this.gpu.frameData;
     let chunkIndex = 0;
     if (this.writer) {
@@ -179,6 +246,32 @@ class ShaderInputs {
     this.checkConflict();
   }
 
+  private collectFramebuffers(framebuffers: AnyInputValues['textures'], drawn: Framebuffer | null): void {
+    for (let i = 0; i < this.textureBindings.length; i++) {
+      const {name, texturesKey} = this.textureBindings[i];
+      const framebuffer = framebuffers?.[name];
+      if (!framebuffer) {
+        fail(`${this.owner}: textures.${name} is missing. Give a framebuffer from gpu.createFramebuffer().`);
+      }
+      if (framebuffer.gpu !== this.gpu) {
+        fail(`${this.owner}: textures.${name} was created by another Gpu. Create it with the same Gpu.`);
+      }
+      if (framebuffer.isDisposed) {
+        fail(`${this.owner}: textures.${name} has already been disposed.`);
+      }
+      if (framebuffer.texturesKey !== texturesKey) {
+        fail(`${this.owner}: textures.${name} has {${framebuffer.texturesKey}}, but the shader declares {${texturesKey}}. Use the same object for both.`);
+      }
+      if (framebuffer === drawn) {
+        fail(`${this.owner}: textures.${name} is what this pass draws to, and it can not be read at the same time. Use another framebuffer.`);
+      }
+      if (!framebuffer.hasPicture) {
+        fail(`${this.owner}: nothing was drawn to textures.${name}. Draw to it with frame.beginFramebufferPass() before this pass.`);
+      }
+      this.currentFramebuffers[i] = framebuffer;
+    }
+  }
+
   /** WebGPU refuses to write to a buffer that the same shader also sees by another name */
   private checkConflict(): void {
     for (let i = 0; i < this.current.length; i++) {
@@ -198,9 +291,14 @@ class ShaderInputs {
     return null;
   }
 
-  private hasCurrentBuffers({buffers}: CachedBindGroup): boolean {
+  private hasCurrentBuffers({buffers, views}: CachedBindGroup): boolean {
     for (let i = 0; i < buffers.length; i++) {
       if (buffers[i] !== this.current[i]) {
+        return false;
+      }
+    }
+    for (let i = 0; i < views.length; i++) {
+      if (views[i] !== this.currentFramebuffers[i].views) {
         return false;
       }
     }
@@ -208,18 +306,24 @@ class ShaderInputs {
   }
 
   private createBindGroup(chunkIndex: number): GPUBindGroup {
-    const {layout, writer, current, gpu: {device, frameData}} = this;
+    const {layout, writer, current, currentFramebuffers, gpu: {device, frameData}} = this;
     const entries = current.map(({buffer}, index): GPUBindGroupEntry => ({binding: index + 1, resource: {buffer}}));
+    const views = currentFramebuffers.map((framebuffer) => framebuffer.views);
+    for (const view of views.flat()) {
+      entries.push({binding: entries.length + 1, resource: view});
+    }
     if (writer) {
       entries.push({binding: 0, resource: {...frameData.uniforms.getBinding(chunkIndex), size: writer.byteSize}});
     }
     const bindGroup = device.createBindGroup({label: `gpusophila ${this.owner}`, layout: layout!, entries});
-    // those of disposed buffers will never be used again
-    this.cache = this.cache.filter(({buffers}) => !buffers.some(({isDisposed}) => isDisposed));
-    this.cache.push({chunkIndex, buffers: [...current], bindGroup});
+    // those of disposed buffers, or of framebuffers before their size changed, will never be used again
+    this.cache = this.cache.filter((cached) => {
+      return !cached.buffers.some(({isDisposed}) => isDisposed) && cached.framebuffers.every((framebuffer, i) => framebuffer.views === cached.views[i]);
+    });
+    this.cache.push({chunkIndex, buffers: [...current], framebuffers: [...currentFramebuffers], views, bindGroup});
     return bindGroup;
   }
 }
 
 export {ShaderInputs};
-export type {AnyInputValues, BufferDeclarations, BufferValues, None, ShaderInputValues};
+export type {AnyInputValues, BufferDeclarations, BufferValues, None, ShaderInputValues, TextureDeclarations, TextureValues};

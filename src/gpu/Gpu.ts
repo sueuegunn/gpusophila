@@ -3,6 +3,7 @@ import {fail, warn} from '../log.ts';
 import {CanvasTarget, type CanvasTargetOptions} from './CanvasTarget.ts';
 import {Frame} from './Frame.ts';
 import {FrameData} from './FrameData.ts';
+import {Framebuffer, type FramebufferOptions, type FramebufferTextures} from './Framebuffer.ts';
 import {GpuResources} from './GpuResources.ts';
 import {RegionClearer} from './RegionClearer.ts';
 import {ShadowMap, type ShadowMapOptions} from './ShadowMap.ts';
@@ -18,7 +19,7 @@ type GpuRequestOptions = GpuOptions & {
 };
 
 /** What is freed together with the Gpu */
-type Owned = CanvasTarget | ShadowMap | StorageBuffer;
+type Owned = CanvasTarget | Framebuffer | ShadowMap | StorageBuffer;
 
 /** Everything that belongs to one GPUDevice. Each Gpu is independent and shares nothing with others. */
 class Gpu {
@@ -120,6 +121,14 @@ class Gpu {
     const target = new ShadowMap(this, options);
     this.owned.add(target);
     return target;
+  }
+
+  /** Creates textures that `frame.beginFramebufferPass()` draws to, and that shaders read */
+  createFramebuffer<const Textures extends FramebufferTextures>(options: FramebufferOptions<Textures>): Framebuffer<Textures> {
+    this.assertUsable('createFramebuffer()');
+    const framebuffer = new Framebuffer(this, options);
+    this.owned.add(framebuffer);
+    return framebuffer;
   }
 
   /** Creates memory of the GPU for shaders. Its contents can not be read from the CPU. */

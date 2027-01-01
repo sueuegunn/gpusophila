@@ -5,16 +5,20 @@ import {fail} from '../log.ts';
 const HOOKS = {
   vertex: {form: 'fn moveVertex(vertex: gs_Vertex) -> gs_Vertex', pattern: /\bfn\s+moveVertex\s*\(\s*\w+\s*:\s*gs_Vertex\s*,?\s*\)\s*->\s*gs_Vertex\b/},
   fragment: {form: 'fn shade(surface: gs_Surface) -> gs_Output', pattern: /\bfn\s+shade\s*\(\s*\w+\s*:\s*gs_Surface\s*,?\s*\)\s*->\s*gs_Output\b/},
+  write: {form: 'fn write(surface: gs_Surface) -> gs_Texels', pattern: /\bfn\s+write\s*\(\s*\w+\s*:\s*gs_Surface\s*,?\s*\)\s*->\s*gs_Texels\b/},
   compute: {form: 'fn compute(index: u32)', pattern: /\bfn\s+compute\s*\(\s*\w+\s*:\s*u32\s*,?\s*\)\s*\{/},
 } as const;
 
-type HookName = keyof typeof HOOKS;
+/** Kinds of code that a user gives, in the order that they are joined */
+const CODE_NAMES = ['vertex', 'fragment', 'compute'] as const;
+
+type CodeName = typeof CODE_NAMES[number];
 
 /** Code that may work now, but would break or conflict when the library gets new features */
 const FORBIDDEN: readonly {readonly pattern: RegExp; readonly advice: string}[] = [
   {
     pattern: /@(?:group|binding)\b/,
-    advice: 'do not write @group and @binding. The library decides them. Declare what you need in `uniforms` or `buffers`.',
+    advice: 'do not write @group and @binding. The library decides them. Declare what you need in `uniforms`, `buffers` or `textures`.',
   },
   {
     pattern: /\bgs_internal_\w*/,
@@ -40,11 +44,11 @@ const blankComments = (code: string): string => {
   return code.replace(/\/\/[^\n]*|\/\*[\s\S]*?\*\//g, (comment) => comment.replace(/[^\n]/g, ' '));
 };
 
-const describePlace = (name: HookName, code: string, line: number): string => {
+const describePlace = (name: CodeName, code: string, line: number): string => {
   return `the ${name} code, line ${line}:\n  ${code.split('\n')[line - 1]?.trim() ?? ''}\n`;
 };
 
-const checkCode = (owner: string, name: HookName, code: string): void => {
+const checkCode = (owner: string, name: CodeName, code: string, hook: keyof typeof HOOKS = name): void => {
   const blanked = blankComments(code);
   for (const {pattern, advice} of FORBIDDEN) {
     const match = pattern.exec(blanked);
@@ -53,25 +57,23 @@ const checkCode = (owner: string, name: HookName, code: string): void => {
       fail(`${owner}.create(): ${describePlace(name, code, line)}${advice}`);
     }
   }
-  const {form, pattern} = HOOKS[name];
+  const {form, pattern} = HOOKS[hook];
   if (!pattern.test(blanked)) {
     fail(`${owner}.create(): the ${name} code must have a function of this form: ${form}`);
   }
 };
 
-type UserCode = {readonly [Name in HookName]?: string | undefined};
-
-const HOOK_NAMES = Object.keys(HOOKS) as HookName[];
+type UserCode = {readonly [Name in CodeName]?: string | undefined};
 
 /** The code of the user comes first, so that its line numbers are easy to find */
 const joinCode = (userCode: UserCode, libraryCode: string): string => {
-  return [...HOOK_NAMES.flatMap((name) => userCode[name] ?? []), libraryCode].join('\n');
+  return [...CODE_NAMES.flatMap((name) => userCode[name] ?? []), libraryCode].join('\n');
 };
 
 /** Finds where a line of the joined code is in the code of the user */
 const describeError = (userCode: UserCode, {lineNum, message}: GPUCompilationMessage): string => {
   let line = lineNum;
-  for (const name of HOOK_NAMES) {
+  for (const name of CODE_NAMES) {
     const code = userCode[name];
     const lines = code === undefined ? 0 : code.split('\n').length;
     if (code !== undefined && line <= lines) {

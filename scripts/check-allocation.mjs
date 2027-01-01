@@ -37,7 +37,8 @@ const device = {
   ),
   limits: {
     maxTextureDimension2D: 8192, maxStorageBuffersPerShaderStage: 8, maxComputeWorkgroupsPerDimension: 65535,
-    maxStorageBufferBindingSize: 2 ** 27, maxBufferSize: 2 ** 28,
+    maxSampledTexturesPerShaderStage: 16, maxColorAttachments: 8, maxColorAttachmentBytesPerSample: 32,
+      maxStorageBufferBindingSize: 2 ** 27, maxBufferSize: 2 ** 28,
   },
   lost: new Promise(() => {}),
   queue: nothing('submit', 'writeBuffer', 'writeTexture', 'copyExternalImageToTexture'),
@@ -64,6 +65,9 @@ const shader = await ShaderRenderer.create(gpu, {
 const fields = {position: 'vec3f'};
 const points = gpu.createStorageBuffer({fields, count: 1000});
 const copier = await ShaderRenderer.create(gpu, {uniforms: {time: 'f32'}, buffers: {points: {fields, access: 'read'}}, alphaMode: 'add'});
+const scene = gpu.createFramebuffer({size: {width: 10, height: 10}, textures: {depth: 'r32float'}});
+const reader = await ShaderRenderer.create(gpu, {textures: {scene: {depth: 'r32float'}}});
+const readerOptions = {textures: {scene}};
 const copiesOptions = {count: 1000, uniforms: {time: 0.5}, buffers: {points}};
 const shaderOptions = {uniforms: {time: 0.5, offset: new Vector3(0.1, 0.2, 0.3), tint: Color.fromHex('#14b8a6')}};
 const passOptions = {
@@ -102,6 +106,7 @@ const drawAll = (pass) => {
     }
     standard.draw(pass, foxes);
     shader.draw(pass, instances, shaderOptions);
+    reader.draw(pass, instances, readerOptions);
     copier.drawCopies(pass, instances[0], copiesOptions);
   }
 };
@@ -125,6 +130,9 @@ const measureFrame = () => {
 };
 
 const warmUp = () => {
+  const first = gpu.beginFrame();
+  first.beginFramebufferPass({target: scene, camera: passOptions.camera, clear: {depth: 1}}).end();
+  first.submit();
   for (let i = 0; i < WARMUP_FRAMES; i++) {
     const frame = gpu.beginFrame();
     for (const begin of [() => frame.beginShadowPass(shadowOptions), () => frame.beginPass({...passOptions, shadow: shadowOptions.target})]) {

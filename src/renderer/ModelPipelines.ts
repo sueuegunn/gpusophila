@@ -1,6 +1,7 @@
 import type {AlphaMode, AssetMaterial} from '../asset/AssetPack.ts';
 import type {ArenaBindGroups} from '../gpu/ArenaBindGroups.ts';
 import {getFragmentConstants} from '../gpu/commonWgsl.ts';
+import type {FramebufferTextures} from '../gpu/Framebuffer.ts';
 import type {Gpu} from '../gpu/Gpu.ts';
 import type {Pass, PassFormat} from '../gpu/Pass.ts';
 
@@ -15,6 +16,8 @@ type ModelShaderModule = {
   readonly alphaMode?: ShaderAlphaMode;
   /** Layout of bind group 3 */
   readonly inputLayout?: GPUBindGroupLayout | null;
+  /** Drawn to instead of the screen */
+  readonly target?: FramebufferTextures;
 };
 
 const FLOAT_BYTES = Float32Array.BYTES_PER_ELEMENT;
@@ -65,6 +68,7 @@ const getVariant = (alphaMode: ShaderAlphaMode, doubleSided: boolean, isMirrored
 const createFragment = (
   module: GPUShaderModule,
   {color, colorMode}: PassFormat,
+  target: FramebufferTextures | undefined,
   alphaMode: ShaderAlphaMode,
   hasCopies: boolean,
 ): GPUFragmentState | undefined => {
@@ -73,6 +77,9 @@ const createFragment = (
     gs_internal_IS_MASK: alphaMode === 'mask' ? 1 : 0,
     gs_internal_HAS_COPIES: hasCopies ? 1 : 0,
   };
+  if (target) {
+    return {module, entryPoint: 'gs_internal_writeMain', constants, targets: Object.values(target).map((format) => ({format}))};
+  }
   if (!color) {
     // the depth of a shadow is written without a fragment shader, unless it cuts something out
     return alphaMode === 'mask' ? {module, entryPoint: 'gs_internal_shadowFragmentMain', constants, targets: []} : undefined;
@@ -126,7 +133,7 @@ class ModelPipelines {
   private create(pass: Pass, material: AssetMaterial, {isMirrored, isSkinned, hasCopies}: DrawKind): GPURenderPipeline {
     const {doubleSided} = material;
     const alphaMode = this.getAlphaMode(material);
-    const {module, name} = this.shader;
+    const {module, name, target} = this.shader;
     return this.gpu.device.createRenderPipeline({
       label: `gpusophila ${name} ${alphaMode}`,
       layout: isSkinned ? this.skinnedLayout : this.layout,
@@ -136,7 +143,7 @@ class ModelPipelines {
         constants: {gs_internal_HAS_COPIES: hasCopies ? 1 : 0},
         buffers: isSkinned ? VERTEX_BUFFERS : VERTEX_BUFFERS.slice(0, UNSKINNED_BUFFER_COUNT),
       },
-      fragment: createFragment(module, pass.format, alphaMode, hasCopies),
+      fragment: createFragment(module, pass.format, target, alphaMode, hasCopies),
       primitive: {
         topology: 'triangle-list',
         cullMode: doubleSided ? 'none' : 'back',
