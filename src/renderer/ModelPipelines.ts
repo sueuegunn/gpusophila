@@ -4,14 +4,17 @@ import {getFragmentConstants} from '../gpu/commonWgsl.ts';
 import type {Gpu} from '../gpu/Gpu.ts';
 import type {Pass, PassFormat} from '../gpu/Pass.ts';
 
+/** `add` is only for shaders, because glTF has no such material */
+type ShaderAlphaMode = AlphaMode | 'add';
+
 type ModelShaderModule = {
   /** Name in messages */
   readonly name: string;
   readonly module: GPUShaderModule;
   /** Used instead of that of each material */
-  readonly alphaMode?: AlphaMode;
+  readonly alphaMode?: ShaderAlphaMode;
   /** Layout of bind group 3 */
-  readonly uniformLayout?: GPUBindGroupLayout;
+  readonly inputLayout?: GPUBindGroupLayout | null;
 };
 
 const FLOAT_BYTES = Float32Array.BYTES_PER_ELEMENT;
@@ -25,26 +28,51 @@ const VERTEX_BUFFERS: GPUVertexBufferLayout[] = ([
     attributes: [{shaderLocation, format, offset: 0}],
   }));
 
-const BLEND: GPUBlendState = {
-  color: {srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha'},
-  alpha: {srcFactor: 'one', dstFactor: 'one-minus-src-alpha'},
+const BLENDS: Readonly<Record<ShaderAlphaMode, GPUBlendState | undefined>> = {
+  opaque: undefined,
+  mask: undefined,
+  blend: {
+    color: {srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha'},
+    alpha: {srcFactor: 'one', dstFactor: 'one-minus-src-alpha'},
+  },
+  add: {
+    color: {srcFactor: 'src-alpha', dstFactor: 'one'},
+    alpha: {srcFactor: 'zero', dstFactor: 'one'},
+  },
+};
+
+const ALPHA_MODE_NUMBERS: Readonly<Record<ShaderAlphaMode, number>> = {opaque: 0, mask: 1, blend: 2, add: 3};
+
+/** Whether it is drawn after everything else, and casts no shadow */
+const isTransparent = (alphaMode: ShaderAlphaMode): boolean => alphaMode === 'blend' || alphaMode === 'add';
+
+/** What decides a pipeline besides the format of the pass and the material */
+type DrawKind = {
+  readonly isMirrored: boolean;
+  readonly isSkinned: boolean;
+  readonly hasCopies: boolean;
 };
 
 /** Number of the buffers that a mesh without a skin has */
 const UNSKINNED_BUFFER_COUNT = 3;
 
 /** A number, because building a string for each draw allocates memory */
-const getVariant = ({doubleSided}: AssetMaterial, alphaMode: AlphaMode, isMirrored: boolean, isSkinned: boolean): number => {
-  const alpha = alphaMode === 'opaque' ? 0 : alphaMode === 'mask' ? 1 : 2;
-  return alpha * 8 + (isSkinned ? 4 : 0) + (doubleSided ? 2 : 0) + (isMirrored ? 1 : 0);
+const getVariant = (alphaMode: ShaderAlphaMode, doubleSided: boolean, isMirrored: boolean, isSkinned: boolean, hasCopies: boolean): number => {
+  return ALPHA_MODE_NUMBERS[alphaMode] * 16 +
+    (hasCopies ? 8 : 0) + (isSkinned ? 4 : 0) + (doubleSided ? 2 : 0) + (isMirrored ? 1 : 0);
 };
 
 const createFragment = (
   module: GPUShaderModule,
   {color, colorMode}: PassFormat,
-  alphaMode: AlphaMode,
+  alphaMode: ShaderAlphaMode,
+  hasCopies: boolean,
 ): GPUFragmentState | undefined => {
-  const constants = {gs_internal_IS_OPAQUE: alphaMode === 'opaque' ? 1 : 0, gs_internal_IS_MASK: alphaMode === 'mask' ? 1 : 0};
+  const constants = {
+    gs_internal_IS_OPAQUE: alphaMode === 'opaque' ? 1 : 0,
+    gs_internal_IS_MASK: alphaMode === 'mask' ? 1 : 0,
+    gs_internal_HAS_COPIES: hasCopies ? 1 : 0,
+  };
   if (!color) {
     // the depth of a shadow is written without a fragment shader, unless it cuts something out
     return alphaMode === 'mask' ? {module, entryPoint: 'gs_internal_shadowFragmentMain', constants, targets: []} : undefined;
@@ -53,7 +81,7 @@ const createFragment = (
     module,
     entryPoint: 'gs_internal_fragmentMain',
     constants: {...constants, ...getFragmentConstants(colorMode)},
-    targets: [{format: color, blend: alphaMode === 'blend' ? BLEND : undefined}],
+    targets: [{format: color, blend: BLENDS[alphaMode]}],
   };
 };
 
@@ -75,32 +103,27 @@ class ModelPipelines {
     this.skinnedLayout = this.createLayout(skinnedBindGroups);
   }
 
-  getAlphaMode(material: AssetMaterial): AlphaMode {
+  private getAlphaMode(material: AssetMaterial): ShaderAlphaMode {
     return this.shader.alphaMode ?? material.alphaMode;
   }
 
-  get(pass: Pass, material: AssetMaterial, isMirrored: boolean, isSkinned: boolean): GPURenderPipeline {
+  get(pass: Pass, material: AssetMaterial, isMirrored: boolean, isSkinned: boolean, hasCopies = false): GPURenderPipeline {
     let pipelines = this.pipelines.get(pass.formatKey);
     if (!pipelines) {
       pipelines = new Map();
       this.pipelines.set(pass.formatKey, pipelines);
     }
     const alphaMode = this.getAlphaMode(material);
-    const variant = getVariant(material, alphaMode, isMirrored, isSkinned);
+    const variant = getVariant(alphaMode, material.doubleSided, isMirrored, isSkinned, hasCopies);
     let pipeline = pipelines.get(variant);
     if (!pipeline) {
-      pipeline = this.create(pass, material, isMirrored, isSkinned);
+      pipeline = this.create(pass, material, {isMirrored, isSkinned, hasCopies});
       pipelines.set(variant, pipeline);
     }
     return pipeline;
   }
 
-  private create(
-    pass: Pass,
-    material: AssetMaterial,
-    isMirrored: boolean,
-    isSkinned: boolean,
-  ): GPURenderPipeline {
+  private create(pass: Pass, material: AssetMaterial, {isMirrored, isSkinned, hasCopies}: DrawKind): GPURenderPipeline {
     const {doubleSided} = material;
     const alphaMode = this.getAlphaMode(material);
     const {module, name} = this.shader;
@@ -110,9 +133,10 @@ class ModelPipelines {
       vertex: {
         module,
         entryPoint: isSkinned ? 'gs_internal_skinnedVertexMain' : 'gs_internal_vertexMain',
+        constants: {gs_internal_HAS_COPIES: hasCopies ? 1 : 0},
         buffers: isSkinned ? VERTEX_BUFFERS : VERTEX_BUFFERS.slice(0, UNSKINNED_BUFFER_COUNT),
       },
-      fragment: createFragment(module, pass.format, alphaMode),
+      fragment: createFragment(module, pass.format, alphaMode, hasCopies),
       primitive: {
         topology: 'triangle-list',
         cullMode: doubleSided ? 'none' : 'back',
@@ -120,18 +144,18 @@ class ModelPipelines {
         frontFace: isMirrored ? 'cw' : 'ccw',
       },
       // what is behind a transparent surface must not be hidden by it
-      depthStencil: {format: pass.format.depth, depthWriteEnabled: alphaMode !== 'blend', depthCompare: 'less'},
+      depthStencil: {format: pass.format.depth, depthWriteEnabled: !isTransparent(alphaMode), depthCompare: 'less'},
       multisample: {count: pass.format.samples},
     });
   }
 
   private createLayout(instances: ArenaBindGroups): GPUPipelineLayout {
     const {device, frameData, resources} = this.gpu;
-    const {uniformLayout} = this.shader;
+    const {inputLayout} = this.shader;
     return device.createPipelineLayout({
       label: `gpusophila ${this.shader.name}`,
       bindGroupLayouts: [
-        frameData.passBindGroups.layout, instances.layout, resources.textures.layout, ...(uniformLayout ? [uniformLayout] : []),
+        frameData.passBindGroups.layout, instances.layout, resources.textures.layout, ...(inputLayout ? [inputLayout] : []),
       ],
     });
   }
@@ -141,5 +165,5 @@ class ModelPipelines {
   }
 }
 
-export {ModelPipelines};
-export type {ModelShaderModule};
+export {ModelPipelines, isTransparent};
+export type {ModelShaderModule, ShaderAlphaMode};

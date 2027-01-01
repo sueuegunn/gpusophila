@@ -3,11 +3,11 @@ import type {AssetPrimitive} from '../asset/AssetPack.ts';
 import type {ModelInstance, Renderable} from '../asset/ModelInstance.ts';
 import {writeColor, type ColorMode} from '../gpu/colorMode.ts';
 import type {Gpu} from '../gpu/Gpu.ts';
-import {InstanceStruct} from '../gpu/InstanceStruct.ts';
+import {InstanceStruct, MAX_COPIES} from '../gpu/InstanceStruct.ts';
 import type {Pass} from '../gpu/Pass.ts';
 import {fail} from '../log.ts';
 import {writeBones} from './bones.ts';
-import {ModelPipelines, type ModelShaderModule} from './ModelPipelines.ts';
+import {ModelPipelines, isTransparent, type ModelShaderModule} from './ModelPipelines.ts';
 
 const INSTANCE_FLOATS = InstanceStruct.byteSize / 4;
 
@@ -82,7 +82,17 @@ class ModelDrawer {
 
   /** Returns the encoder to give to `draw()`, or `null` if the device was lost and nothing can be drawn */
   begin(pass: Pass, instances: readonly ModelInstance[]): GPURenderPassEncoder | null {
-    this.assertDrawable(pass, instances);
+    this.assertDrawable(pass);
+    for (const instance of instances) {
+      this.assertNotReleased(instance);
+    }
+    return this.gpu.isLost ? null : pass.encoder;
+  }
+
+  /** The same as `begin()`, for `drawCopies()` */
+  beginCopies(pass: Pass, instance: ModelInstance): GPURenderPassEncoder | null {
+    this.assertDrawable(pass);
+    this.assertNotReleased(instance);
     return this.gpu.isLost ? null : pass.encoder;
   }
 
@@ -97,13 +107,35 @@ class ModelDrawer {
     }
   }
 
+  /** Draws one instance `count` times */
+  drawCopies(pass: Pass, encoder: GPURenderPassEncoder, instance: ModelInstance, count: number): void {
+    const {bones, instances: arena, instanceBindGroups, skinnedBindGroups} = this.gpu.frameData;
+    instance.updatePose();
+    writeBones(bones, instance);
+    // those that blend are the last of the renderables
+    const end = pass.isShadow ? this.getBlendStart(instance) : instance.renderables.length;
+    for (let index = 0; index < end; index++) {
+      const renderable = instance.renderables[index];
+      const {primitive, skin} = renderable;
+      const isMirrored = updateModelMatrix(instance, index);
+      const record = arena.allocate();
+      const {data, chunkIndex} = arena;
+      writeInstance(data, record * INSTANCE_FLOATS, renderable, pass.colorMode);
+
+      this.bindPrimitive(pass, encoder, primitive);
+      encoder.setPipeline(this.pipelines.get(pass, primitive.material, isMirrored, skin !== null, true));
+      encoder.setBindGroup(1, skin ? skinnedBindGroups.get(chunkIndex, skin.boneChunk) : instanceBindGroups.get(chunkIndex));
+      encoder.drawIndexed(primitive.indices.count, count, 0, 0, record * MAX_COPIES);
+    }
+  }
+
   /** Index of the first renderable that blends */
   private getBlendStart({blendStart, renderables}: ModelInstance): number {
     const {alphaMode} = this.shader;
     if (!alphaMode) {
       return blendStart;
     }
-    return alphaMode === 'blend' ? 0 : renderables.length;
+    return isTransparent(alphaMode) ? 0 : renderables.length;
   }
 
   /** The depth makes their order irrelevant, so they are drawn before everything that blends */
@@ -133,7 +165,7 @@ class ModelDrawer {
     }
   }
 
-  private assertDrawable(pass: Pass, instances: readonly ModelInstance[]): void {
+  private assertDrawable(pass: Pass): void {
     const {gpu, shader: {name}} = this;
     if (this._isDisposed) {
       fail(`${name}.draw(): the renderer has already been disposed.`);
@@ -144,10 +176,11 @@ class ModelDrawer {
     if (pass.isEnded || pass.frame.isSubmitted) {
       fail(`${name}.draw(): the pass has already ended. Call draw() before pass.end().`);
     }
-    for (const {pack} of instances) {
-      if (gpu.resources.isReleased(pack)) {
-        fail(`${name}.draw(): the pack of an instance was released by gpu.release(). Stop drawing its instances before releasing it.`);
-      }
+  }
+
+  private assertNotReleased({pack}: ModelInstance): void {
+    if (this.gpu.resources.isReleased(pack)) {
+      fail(`${this.shader.name}.draw(): the pack of an instance was released by gpu.release(). Stop drawing its instances before releasing it.`);
     }
   }
 

@@ -59,4 +59,32 @@ const STRIPED = {
     }`,
 } as const;
 
-export {LIGHTS, STRIPED, TINTED, VIEW_DIRECTION};
+const Mark = {color: 'vec3f', x: 'f32'} as const;
+
+const MOVE = {
+  uniforms: {step: 'f32'},
+  buffers: {marks: {fields: Mark, access: 'write'}},
+  code: `
+    fn compute(index: u32) {
+      marks[index].x += gs_uniforms.step;
+    }`,
+} as const;
+
+const MARKS = {
+  buffers: {marks: {fields: Mark, access: 'read'}},
+  alphaMode: 'add',
+  vertex: `
+    fn moveVertex(vertex: gs_Vertex) -> gs_Vertex {
+      var moved = vertex;
+      moved.position.x += marks[vertex.copyIndex].x;
+      return moved;
+    }`,
+  fragment: `
+    fn shade(surface: gs_Surface) -> gs_Output {
+      var output = gs_createOutput(surface);
+      output.color = vec4f(marks[surface.copyIndex].color, 0.5);
+      return output;
+    }`,
+} as const;
+
+export {LIGHTS, MARKS, MOVE, Mark, STRIPED, TINTED, VIEW_DIRECTION};

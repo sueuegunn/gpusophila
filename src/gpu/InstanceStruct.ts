@@ -10,4 +10,10 @@ const InstanceStruct = defineStruct('gs_internal_Instance', {
   firstBone: 'f32',
 });
 
-export {InstanceStruct};
+/** When copies are drawn, the instance index has the record in its upper bits and the copy in these lower bits */
+const COPY_BITS = 22;
+const MAX_COPIES = 2 ** COPY_BITS;
+/** As many records as the upper bits can tell apart */
+const INSTANCES_PER_CHUNK = 2 ** (32 - COPY_BITS);
+
+export {COPY_BITS, INSTANCES_PER_CHUNK, InstanceStruct, MAX_COPIES};

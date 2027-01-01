@@ -1,12 +1,11 @@
 import {ArenaBindGroups} from './ArenaBindGroups.ts';
 import {FrameArena} from './FrameArena.ts';
-import {InstanceStruct} from './InstanceStruct.ts';
+import {INSTANCES_PER_CHUNK, InstanceStruct} from './InstanceStruct.ts';
 import {PASS_BYTE_STRIDE, PassStruct} from './Pass.ts';
 import {PassBindGroups} from './PassBindGroups.ts';
-import {UNIFORM_BYTE_STRIDE} from './UniformBindGroups.ts';
+import {UNIFORM_BYTE_STRIDE} from './struct.ts';
 
 const PASSES_PER_CHUNK = 16;
-const INSTANCES_PER_CHUNK = 1024;
 const BONES_PER_CHUNK = 8192;
 const UNIFORMS_PER_CHUNK = 64;
 const MATRIX_BYTES = 64;

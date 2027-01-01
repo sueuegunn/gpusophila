@@ -123,7 +123,7 @@ class ShadowMap {
       fail('ShadowMap.dispose(): a frame is in progress. Call it after frame.submit().');
     }
     this._isDisposed = true;
-    this.gpu.forgetTarget(this);
+    this.gpu.forget(this);
     this.texture.destroy();
   }
 }

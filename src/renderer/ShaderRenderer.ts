@@ -1,63 +1,76 @@
-import type {AlphaMode} from '../asset/AssetPack.ts';
 import type {ModelInstance} from '../asset/ModelInstance.ts';
 import type {Gpu} from '../gpu/Gpu.ts';
+import {MAX_COPIES} from '../gpu/InstanceStruct.ts';
 import type {Pass} from '../gpu/Pass.ts';
-import {UniformBindGroups} from '../gpu/UniformBindGroups.ts';
+import {fail} from '../log.ts';
+import type {UniformFields} from '../shader/fields.ts';
+import {checkCode, compile} from '../shader/shaderCode.ts';
+import {ShaderInputs, type BufferDeclarations, type None, type ShaderInputValues} from '../shader/ShaderInputs.ts';
 import {ModelDrawer} from './ModelDrawer.ts';
+import type {ShaderAlphaMode} from './ModelPipelines.ts';
 import {createModelWgsl} from './modelWgsl.ts';
-import {checkCode, compile} from './shaderCode.ts';
-import {UniformWriter, type UniformFields, type UniformValues} from './uniforms.ts';
 
-type NoUniforms = Readonly<Record<never, never>>;
+type ReadOnlyBuffers = BufferDeclarations<'read'>;
 
-type ShaderRendererOptions<Uniforms extends UniformFields> = {
+type ShaderRendererOptions<Uniforms extends UniformFields, Buffers extends ReadOnlyBuffers = None> = {
   /** Values that `draw()` receives, which the code reads as `gs_uniforms.name` */
   readonly uniforms?: Uniforms;
-  /** How alpha is used. The material of each model decides by default. */
-  readonly alphaMode?: AlphaMode;
+  /** Storage buffers that `draw()` receives, which the code reads by their names */
+  readonly buffers?: Buffers;
+  /**
+   * How alpha is used. The material of each model decides by default. \
+   * `add` adds the light to what is behind, so the order of drawing does not change the picture.
+   */
+  readonly alphaMode?: ShaderAlphaMode;
   /** WGSL that has `fn moveVertex(vertex: gs_Vertex) -> gs_Vertex`. Shadows follow it too. */
   readonly vertex?: string;
   /** WGSL that has `fn shade(surface: gs_Surface) -> gs_Output` */
   readonly fragment?: string;
 };
 
-type ShaderDrawOptions<Uniforms extends UniformFields> = {
-  readonly uniforms: UniformValues<Uniforms>;
-};
+type ShaderDrawOptions<Uniforms extends UniformFields, Buffers extends ReadOnlyBuffers = None> = ShaderInputValues<Uniforms, Buffers>;
 
-type Parts = {
-  readonly drawer: ModelDrawer;
-  readonly writer: UniformWriter | null;
-  readonly bindGroups: UniformBindGroups | null;
-};
+type ShaderCopiesOptions<Uniforms extends UniformFields, Buffers extends ReadOnlyBuffers = None> = {
+  /** How many copies to draw, whose `copyIndex` is from 0 to count - 1 */
+  readonly count: number;
+} & ShaderInputValues<Uniforms, Buffers>;
+
+/** The library reads the records of instances and the bones in the same shader */
+const RESERVED_BUFFERS = 2;
 
 /** Draws models like StandardRenderer, with your own code for their shapes and colors */
-class ShaderRenderer<Uniforms extends UniformFields = NoUniforms> {
-  private readonly gpu: Gpu;
-  private readonly parts: Parts;
+class ShaderRenderer<Uniforms extends UniformFields = None, Buffers extends ReadOnlyBuffers = None> {
+  private readonly drawer: ModelDrawer;
+  private readonly inputs: ShaderInputs;
 
-  private constructor(gpu: Gpu, parts: Parts) {
-    this.gpu = gpu;
-    this.parts = parts;
+  private constructor(drawer: ModelDrawer, inputs: ShaderInputs) {
+    this.drawer = drawer;
+    this.inputs = inputs;
   }
 
   /** Throws if the code has a mistake, with its line */
-  static async create<const Uniforms extends UniformFields = NoUniforms>(
+  static async create<const Uniforms extends UniformFields = None, const Buffers extends ReadOnlyBuffers = None>(
     gpu: Gpu,
-    {uniforms, alphaMode, vertex, fragment}: ShaderRendererOptions<Uniforms> = {},
-  ): Promise<ShaderRenderer<Uniforms>> {
+    {uniforms, buffers, alphaMode, vertex, fragment}: ShaderRendererOptions<Uniforms, Buffers> = {},
+  ): Promise<ShaderRenderer<Uniforms, Buffers>> {
+    const owner = 'ShaderRenderer';
     if (vertex !== undefined) {
-      checkCode('vertex', vertex);
+      checkCode(owner, 'vertex', vertex);
     }
     if (fragment !== undefined) {
-      checkCode('fragment', fragment);
+      checkCode(owner, 'fragment', fragment);
     }
-    const hasUniforms = uniforms && Object.keys(uniforms).length > 0;
-    const writer = hasUniforms ? new UniformWriter(uniforms) : null;
-    const bindGroups = writer && new UniformBindGroups(gpu.device, gpu.frameData.uniforms, writer.byteSize);
-    const module = await compile(gpu, createModelWgsl({uniforms: writer?.wgsl, vertex, fragment}), {vertex, fragment});
-    const drawer = new ModelDrawer(gpu, {name: 'shaderRenderer', module, alphaMode, uniformLayout: bindGroups?.layout});
-    return new ShaderRenderer<Uniforms>(gpu, {drawer, writer, bindGroups});
+    if (Object.values<{access: string}>(buffers ?? {}).some(({access}) => access === 'write')) {
+      fail('ShaderRenderer.create(): a renderer can only read buffers. Use the access "read", and write to them with a ComputeShader.');
+    }
+    const inputs = new ShaderInputs(gpu, {
+      owner, uniforms, buffers,
+      group: 3, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, reservedBuffers: RESERVED_BUFFERS,
+    });
+    const libraryCode = createModelWgsl({inputs: inputs.wgsl, hasVertex: vertex !== undefined, hasFragment: fragment !== undefined});
+    const module = await compile(gpu, owner, {vertex, fragment}, libraryCode);
+    const drawer = new ModelDrawer(gpu, {name: 'shaderRenderer', module, alphaMode, inputLayout: inputs.layout});
+    return new ShaderRenderer<Uniforms, Buffers>(drawer, inputs);
   }
 
   /**
@@ -65,30 +78,47 @@ class ShaderRenderer<Uniforms extends UniformFields = NoUniforms> {
    * The order of drawing is the same as StandardRenderer.
    */
   draw(
-    this: [keyof Uniforms] extends [never] ? ShaderRenderer<Uniforms> : never,
+    this: [keyof Uniforms | keyof Buffers] extends [never] ? ShaderRenderer<Uniforms, Buffers> : never,
     pass: Pass,
     instances: readonly ModelInstance[],
   ): void;
-  draw(pass: Pass, instances: readonly ModelInstance[], options: ShaderDrawOptions<Uniforms>): void;
-  draw(pass: Pass, instances: readonly ModelInstance[], options?: ShaderDrawOptions<Uniforms>): void {
-    const {drawer, writer, bindGroups} = this.parts;
-    const encoder = drawer.begin(pass, instances);
+  draw(pass: Pass, instances: readonly ModelInstance[], options: ShaderDrawOptions<Uniforms, Buffers>): void;
+  draw(pass: Pass, instances: readonly ModelInstance[], options?: ShaderDrawOptions<Uniforms, Buffers>): void {
+    const encoder = this.drawer.begin(pass, instances);
+    if (encoder) {
+      this.bindInputs(pass, encoder, options);
+      this.drawer.draw(pass, encoder, instances);
+    }
+  }
+
+  /**
+   * Draws one instance many times by one draw call for each primitive. \
+   * All copies are at the same place until `moveVertex()` moves each of them by its `copyIndex`.
+   */
+  drawCopies(pass: Pass, instance: ModelInstance, options: ShaderCopiesOptions<Uniforms, Buffers>): void {
+    const encoder = this.drawer.beginCopies(pass, instance);
     if (!encoder) {
       return;
     }
-    if (writer && bindGroups) {
-      const {uniforms: arena} = this.gpu.frameData;
-      const byteOffset = bindGroups.allocate();
-      writer.write(arena.data, byteOffset / 4, options?.uniforms, pass.colorMode);
-      encoder.setBindGroup(3, bindGroups.get(arena.chunkIndex), bindGroups.offsets);
+    const {count} = options;
+    this.bindInputs(pass, encoder, options);
+    this.inputs.checkCount('shaderRenderer.drawCopies()', count, MAX_COPIES);
+    if (count > 0) {
+      this.drawer.drawCopies(pass, encoder, instance, count);
     }
-    drawer.draw(pass, encoder, instances);
+  }
+
+  private bindInputs(pass: Pass, encoder: GPURenderPassEncoder, options: ShaderDrawOptions<Uniforms, Buffers> | undefined): void {
+    const {inputs} = this;
+    if (inputs.layout) {
+      encoder.setBindGroup(3, inputs.bind(options, pass.colorMode), inputs.offsets);
+    }
   }
 
   dispose(): void {
-    this.parts.drawer.dispose();
+    this.drawer.dispose();
   }
 }
 
 export {ShaderRenderer};
-export type {ShaderDrawOptions, ShaderRendererOptions};
+export type {ShaderCopiesOptions, ShaderDrawOptions, ShaderRendererOptions};

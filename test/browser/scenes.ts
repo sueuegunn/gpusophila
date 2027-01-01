@@ -1,13 +1,13 @@
 // Runs in Chrome by `bun run check:browser`. Draws each scene, and sends the colors of its pixels to the script.
 import {Matrix4, Vector3} from 'mathue';
 import {
-  BoxFactory, Color, DirectionalLight, GltfLoader, Gpu, PerspectiveCamera, ShaderRenderer, StandardRenderer, Transform,
+  BoxFactory, Color, ComputeShader, DirectionalLight, GltfLoader, Gpu, PerspectiveCamera, ShaderRenderer, StandardRenderer, Transform,
   type Camera, type CanvasTarget, type ColorMode, type ModelInstance, type Pass, type PassOptions,
 } from '../../src/index.ts';
 import {AssetPack, type AssetImage, type AssetMaterial, type AssetSampler} from '../../src/asset/AssetPack.ts';
 import {toFloatBuffer, toIndices} from '../../src/asset/buffers.ts';
 import {PlaneRenderer} from './PlaneRenderer.ts';
-import {TINTED, VIEW_DIRECTION, LIGHTS, STRIPED} from './customShaders.ts';
+import {LIGHTS, MARKS, MOVE, Mark, STRIPED, TINTED, VIEW_DIRECTION} from './customShaders.ts';
 
 type Point = readonly [x: number, y: number];
 type Check = {readonly name: string; readonly actual: unknown; readonly expected: unknown};
@@ -430,6 +430,8 @@ const checkShader = async (gpu: Gpu, standard: StandardRenderer): Promise<void> 
   await checkShaderView(gpu, draw);
   await checkShaderAlpha(gpu, standard, draw, box);
   await checkShaderMistakes(gpu);
+  await checkCompute(gpu, draw);
+  await checkCopies(gpu, standard);
 };
 
 const checkShaderUniforms = async (gpu: Gpu, standard: StandardRenderer, draw: Draw, box: ModelInstance): Promise<void> => {
@@ -501,6 +503,77 @@ const checkShaderAlpha = async (gpu: Gpu, standard: StandardRenderer, draw: Draw
       mask: [['#ffffff', dark], [lit, dark, lit]],
       blend: [['#cccccc', dark], [lit, lit, lit]],
     },
+  });
+};
+
+/** A compute shader moves marks, which a renderer draws in the same frame */
+const checkCompute = async (gpu: Gpu, draw: Draw): Promise<void> => {
+  const x = [-2.5, -1.5, -0.5, 1.5, 1.5];
+  const colors = [[0.4, 0, 0], [0, 0.4, 0], [0, 0, 0.4], [0.4, 0, 0], [0, 0.4, 0]];
+  const marks = gpu.createStorageBuffer({
+    fields: Mark, count: 5, init: (i) => ({x: x[i], color: new Vector3(colors[i][0], colors[i][1], colors[i][2])}),
+  });
+  const move = await ComputeShader.create(gpu, MOVE);
+  const renderer = await ShaderRenderer.create(gpu, MARKS);
+  const box = BoxFactory.create({size: new Vector3(0.5, 0.5, 0.5), color: WHITE}).instantiate();
+
+  const target = createTarget(gpu, 4);
+  const frame = gpu.beginFrame();
+  // the last two stay, because the count is 3
+  frame.compute(move, {count: 3, uniforms: {step: 0.25}, buffers: {marks}});
+  frame.compute(move, {count: 3, uniforms: {step: 0.75}, buffers: {marks}});
+  const pass = frame.beginPass({target, camera: front, light: sun, colorMode: 'srgb', clear: hex('#333333')});
+  renderer.drawCopies(pass, box, {count: 5, buffers: {marks}});
+  pass.end();
+  frame.submit();
+  const toScreen = (place: number): Point => [0.5 + place / (4.75 * 2 * Math.tan(Math.PI / 8) * 1.5), 0.5];
+  checks.push({
+    name: 'copies are where the compute shader moved them, and add their light',
+    actual: readColors(target, [-1.5, -0.5, 0.5, 1.5, 0].map(toScreen)),
+    // half of 0.4 is added to 0.2, and the last two are at the same place
+    expected: ['#663333', '#336633', '#333366', '#666633', '#333333'],
+  });
+
+  // the result remains in the next frame
+  const actual = draw({colorMode: 'srgb', clear: BLACK}, (next) => renderer.drawCopies(next, box, {count: 1, buffers: {marks}}), [toScreen(-1.5)]);
+  checks.push({name: 'a storage buffer keeps its items', actual, expected: ['#330000']});
+  marks.dispose();
+
+  const code = 'fn compute(index: u32) {\n  marks[index].y = 1.0;\n}';
+  const message = await ComputeShader.create(gpu, {buffers: MOVE.buffers, code}).then(() => 'no error', String);
+  checks.push({name: `a mistake in a compute shader throws (${message})`, actual: message.includes('the compute code, line 2:'), expected: true});
+};
+
+/** One copy must look the same as the instance, whatever was drawn before it */
+const checkCopies = async (gpu: Gpu, standard: StandardRenderer): Promise<void> => {
+  const pack = await GltfLoader.load('/Fox.gltf');
+  const plain = await ShaderRenderer.create(gpu);
+  if (!pack) {
+    return;
+  }
+  const fox = pack.instantiate();
+  fox.applyAnimation('Run', 0.3);
+  const other = pack.instantiate();
+  other.transform.position.set(0, 0, 90);
+  const camera = new PerspectiveCamera({
+    position: new Vector3(200, 40, 0), target: new Vector3(0, 40, 0), up: new Vector3(0, 1, 0), verticalFov: Math.PI / 4, near: 1, far: 1000,
+  });
+  const grid = Array.from({length: 2400}, (_, i): Point => [(i % 60 + 0.5) / 60, (Math.floor(i / 60) + 0.5) / 40]);
+  const target = createTarget(gpu, 4);
+  const read = (drawFox: DrawScene): string => {
+    const frame = gpu.beginFrame();
+    const pass = frame.beginPass({target, camera, light: sun, ambient: WHITE});
+    standard.draw(pass, [other]);
+    drawFox(pass);
+    pass.end();
+    frame.submit();
+    return readColors(target, grid).join();
+  };
+  const expected = read((pass) => standard.draw(pass, [fox]));
+  checks.push({
+    name: 'a copy of an animated model looks the same as the model',
+    actual: [read((pass) => plain.drawCopies(pass, fox, {count: 1})) === expected, read(() => {}) === expected],
+    expected: [true, false],
   });
 };
 

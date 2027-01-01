@@ -6,6 +6,7 @@ import {FrameData} from './FrameData.ts';
 import {GpuResources} from './GpuResources.ts';
 import {RegionClearer} from './RegionClearer.ts';
 import {ShadowMap, type ShadowMapOptions} from './ShadowMap.ts';
+import {StorageBuffer, type StorageBufferOptions, type StorageFields} from './StorageBuffer.ts';
 
 type GpuOptions = {
   /** Called once if the device is lost by accident. Nothing is drawn after that. */
@@ -15,6 +16,9 @@ type GpuOptions = {
 type GpuRequestOptions = GpuOptions & {
   readonly powerPreference?: GPUPowerPreference;
 };
+
+/** What is freed together with the Gpu */
+type Owned = CanvasTarget | ShadowMap | StorageBuffer;
 
 /** Everything that belongs to one GPUDevice. Each Gpu is independent and shares nothing with others. */
 class Gpu {
@@ -27,7 +31,7 @@ class Gpu {
   readonly regionClearer: RegionClearer;
 
   private readonly ownsDevice: boolean;
-  private readonly targets: Set<CanvasTarget | ShadowMap>;
+  private readonly owned: Set<Owned>;
   private frame: Frame | null;
   private _isLost: boolean;
   private _isDisposed: boolean;
@@ -35,7 +39,7 @@ class Gpu {
   private constructor(device: GPUDevice, ownsDevice: boolean, {onLost}: GpuOptions) {
     this.device = device;
     this.ownsDevice = ownsDevice;
-    this.targets = new Set();
+    this.owned = new Set();
     this.frame = null;
     this._isLost = false;
     this._isDisposed = false;
@@ -106,7 +110,7 @@ class Gpu {
   createCanvasTarget(canvas: HTMLCanvasElement | OffscreenCanvas, options?: CanvasTargetOptions): CanvasTarget {
     this.assertUsable('createCanvasTarget()');
     const target = new CanvasTarget(this, canvas, options);
-    this.targets.add(target);
+    this.owned.add(target);
     return target;
   }
 
@@ -114,8 +118,16 @@ class Gpu {
   createShadowMap(options?: ShadowMapOptions): ShadowMap {
     this.assertUsable('createShadowMap()');
     const target = new ShadowMap(this, options);
-    this.targets.add(target);
+    this.owned.add(target);
     return target;
+  }
+
+  /** Creates memory of the GPU for shaders. Its contents can not be read from the CPU. */
+  createStorageBuffer<const Fields extends StorageFields>(options: StorageBufferOptions<Fields>): StorageBuffer<Fields> {
+    this.assertUsable('createStorageBuffer()');
+    const buffer = new StorageBuffer(this, options);
+    this.owned.add(buffer);
+    return buffer;
   }
 
   beginFrame(): Frame {
@@ -150,8 +162,8 @@ class Gpu {
     if (this.frame) {
       fail('gpu.dispose(): a frame is in progress. Call it after frame.submit().');
     }
-    for (const target of this.targets) {
-      target.dispose();
+    for (const resource of this.owned) {
+      resource.dispose();
     }
     this._isDisposed = true;
     this.resources.dispose();
@@ -162,8 +174,8 @@ class Gpu {
   }
 
   /** @internal */
-  forgetTarget(target: CanvasTarget | ShadowMap): void {
-    this.targets.delete(target);
+  forget(resource: Owned): void {
+    this.owned.delete(resource);
   }
 
   /** @internal Sends the commands, or discards the frame if `null` */

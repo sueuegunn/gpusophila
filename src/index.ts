@@ -14,13 +14,18 @@ import type {Pass, PassOptions} from './gpu/Pass.ts';
 import type {ShadowMap, ShadowMapOptions, ShadowPassOptions} from './gpu/ShadowMap.ts';
 import type {Viewport} from './gpu/Viewport.ts';
 import {DirectionalLight, type DirectionalLightOptions} from './light/DirectionalLight.ts';
-import {ShaderRenderer, type ShaderDrawOptions, type ShaderRendererOptions} from './renderer/ShaderRenderer.ts';
+import {ComputeShader, type ComputeOptions, type ComputeShaderOptions} from './shader/ComputeShader.ts';
+import type {UniformFields, UniformValues} from './shader/fields.ts';
+import type {BufferDeclarations, BufferValues} from './shader/ShaderInputs.ts';
+import type {StorageBuffer, StorageBufferOptions, StorageFields, StorageItem} from './gpu/StorageBuffer.ts';
+import type {ShaderAlphaMode} from './renderer/ModelPipelines.ts';
+import {ShaderRenderer, type ShaderCopiesOptions, type ShaderDrawOptions, type ShaderRendererOptions} from './renderer/ShaderRenderer.ts';
 import {StandardRenderer} from './renderer/StandardRenderer.ts';
-import type {UniformFields, UniformValues} from './renderer/uniforms.ts';
 
 export {
   BoxFactory,
   Color,
+  ComputeShader,
   DirectionalLight,
   GltfLoader,
   Gpu,
@@ -31,24 +36,33 @@ export {
 };
 
 // created by methods, so only their types are public
-export type {AssetPack, CanvasTarget, Frame, ModelInstance, Pass, ShadowMap};
+export type {AssetPack, CanvasTarget, Frame, ModelInstance, Pass, ShadowMap, StorageBuffer};
 
 export type {
   BoxOptions,
+  BufferDeclarations,
+  BufferValues,
   Camera,
   CameraRoll,
   CanvasTargetOptions,
   ColorMode,
+  ComputeOptions,
+  ComputeShaderOptions,
   DirectionalLightOptions,
   GltfLoadOptions,
   GpuOptions,
   GpuRequestOptions,
   PassOptions,
   PerspectiveCameraOptions,
+  ShaderAlphaMode,
+  ShaderCopiesOptions,
   ShaderDrawOptions,
   ShaderRendererOptions,
   ShadowMapOptions,
   ShadowPassOptions,
+  StorageBufferOptions,
+  StorageFields,
+  StorageItem,
   UniformFields,
   UniformValues,
   Viewport,

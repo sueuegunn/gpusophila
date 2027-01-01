@@ -35,7 +35,10 @@ const device = {
   ...objects(
     'createBindGroupLayout', 'createBindGroup', 'createPipelineLayout', 'createRenderPipeline', 'createSampler',
   ),
-  limits: {maxTextureDimension2D: 8192},
+  limits: {
+    maxTextureDimension2D: 8192, maxStorageBuffersPerShaderStage: 8, maxComputeWorkgroupsPerDimension: 65535,
+    maxStorageBufferBindingSize: 2 ** 27, maxBufferSize: 2 ** 28,
+  },
   lost: new Promise(() => {}),
   queue: nothing('submit', 'writeBuffer', 'writeTexture', 'copyExternalImageToTexture'),
   createShaderModule: () => ({getCompilationInfo: async () => ({messages: []})}),
@@ -58,6 +61,10 @@ const shader = await ShaderRenderer.create(gpu, {
   uniforms: {time: 'f32', offset: 'vec3f', tint: 'color'},
   vertex: 'fn moveVertex(vertex: gs_Vertex) -> gs_Vertex { return vertex; }',
 });
+const fields = {position: 'vec3f'};
+const points = gpu.createStorageBuffer({fields, count: 1000});
+const copier = await ShaderRenderer.create(gpu, {uniforms: {time: 'f32'}, buffers: {points: {fields, access: 'read'}}, alphaMode: 'add'});
+const copiesOptions = {count: 1000, uniforms: {time: 0.5}, buffers: {points}};
 const shaderOptions = {uniforms: {time: 0.5, offset: new Vector3(0.1, 0.2, 0.3), tint: Color.fromHex('#14b8a6')}};
 const passOptions = {
   target: gpu.createCanvasTarget(canvas),
@@ -95,6 +102,7 @@ const drawAll = (pass) => {
     }
     standard.draw(pass, foxes);
     shader.draw(pass, instances, shaderOptions);
+    copier.drawCopies(pass, instances[0], copiesOptions);
   }
 };
 
@@ -143,7 +151,7 @@ for (let attempt = 1; attempt <= MAX_ATTEMPTS && bytes > MAX_BYTES_PER_DRAW * DR
 }
 
 const bytesPerDraw = bytes / DRAWS;
-const result = `Drawing ${INSTANCES} boxes, ${FOXES} animated foxes and a custom shader: ${bytesPerDraw.toFixed(1)} bytes/call`;
+const result = `Drawing ${INSTANCES} boxes, ${FOXES} animated foxes, a custom shader and copies: ${bytesPerDraw.toFixed(1)} bytes/call`;
 if (bytesPerDraw > MAX_BYTES_PER_DRAW) {
   console.error(`Allocating. ${result}`);
   process.exitCode = 1;

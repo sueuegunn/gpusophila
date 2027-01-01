@@ -17,6 +17,9 @@ type Struct<Fields extends StructFields> = {
   readonly offsets: {readonly [Name in keyof Fields]: number};
 };
 
+/** The largest minUniformBufferOffsetAlignment that WebGPU allows */
+const UNIFORM_BYTE_STRIDE = 256;
+
 const alignUp = (value: number, align: number): number => Math.ceil(value / align) * align;
 
 /** Declares a layout once, for both TypeScript and WGSL */
@@ -40,4 +43,4 @@ const defineStruct = <const Fields extends StructFields>(name: string, fields: F
   };
 };
 
-export {alignUp, defineStruct};
+export {UNIFORM_BYTE_STRIDE, alignUp, defineStruct};

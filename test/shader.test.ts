@@ -54,8 +54,8 @@ test('a mistake in the uniforms is a type error, and throws', async () => {
   expect(() => renderer.draw(pass, [box], {uniforms: {...good, offset: new Vector3(0, NaN, 0)}})).toThrow('uniforms.offset');
 
   // @ts-expect-error
-  await expect(ShaderRenderer.create(gpu, {uniforms: {time: 'float'}})).rejects.toThrow('uniforms.time has the unknown type "float"');
-  await expect(ShaderRenderer.create(gpu, {uniforms: {'my time': 'f32'}})).rejects.toThrow('"my time" can not be the name');
+  await expect(ShaderRenderer.create(gpu, {uniforms: {time: 'float'}})).rejects.toThrow('time has the unknown type "float"');
+  await expect(ShaderRenderer.create(gpu, {uniforms: {'my time': 'f32'}})).rejects.toThrow('"my time" can not be a name');
 
   const plain = await ShaderRenderer.create(gpu, {fragment: FRAGMENT});
   plain.draw(pass, [box]);

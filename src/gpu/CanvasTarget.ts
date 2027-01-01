@@ -180,7 +180,7 @@ class CanvasTarget {
       fail('CanvasTarget.dispose(): a frame is in progress. Call it after frame.submit().');
     }
     this._isDisposed = true;
-    this.gpu.forgetTarget(this);
+    this.gpu.forget(this);
     this.depth?.destroy();
     this.multisampled?.destroy();
     this.context.unconfigure();

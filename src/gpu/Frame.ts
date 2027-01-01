@@ -7,6 +7,9 @@ import {
   Pass, PASS_BYTE_STRIDE, PassStruct, writePassUniforms, writeShadowPassUniforms, type PassOptions,
 } from './Pass.ts';
 import {SHADOW_FORMAT, type ShadowMap, type ShadowPassOptions} from './ShadowMap.ts';
+import type {ComputeOptions, ComputeShader} from '../shader/ComputeShader.ts';
+import type {UniformFields} from '../shader/fields.ts';
+import type {BufferDeclarations} from '../shader/ShaderInputs.ts';
 import {toPixelRect, type Viewport} from './Viewport.ts';
 
 const WHOLE: Viewport = {x: 0, y: 0, width: 1, height: 1};
@@ -100,14 +103,35 @@ class Frame {
     return this.pass;
   }
 
+  /**
+   * Runs the code of the shader `count` times at once, in no particular order. \
+   * What it writes is seen by everything after it, so call it before the passes that use the results.
+   */
+  compute<Uniforms extends UniformFields, Buffers extends BufferDeclarations>(
+    shader: ComputeShader<Uniforms, Buffers>,
+    options: NoInfer<ComputeOptions<Uniforms, Buffers>>,
+  ): void {
+    this.assertBetweenPasses('frame.compute()');
+    if (shader.gpu !== this.gpu) {
+      fail('frame.compute(): the shader was created by another Gpu. Create it with the same Gpu.');
+    }
+    if (this.encoder && !this.gpu.isLost) {
+      shader.run(this.encoder, options);
+    }
+  }
+
   private assertCanBegin(name: string, target: CanvasTarget | ShadowMap): void {
+    this.assertBetweenPasses(name);
+    this.assertTarget(name, target);
+  }
+
+  private assertBetweenPasses(name: string): void {
     if (this._isSubmitted) {
       fail(`${name}: the frame has already been submitted. Call gpu.beginFrame() for a new frame.`);
     }
     if (this.pass && !this.pass.isEnded) {
       fail(`${name}: the previous pass has not ended. Call pass.end() first.`);
     }
-    this.assertTarget(name, target);
   }
 
   private assertTarget(name: string, target: CanvasTarget | ShadowMap): void {

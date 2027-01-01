@@ -1,13 +1,13 @@
 import {PASS_WGSL} from '../gpu/commonWgsl.ts';
-import {InstanceStruct} from '../gpu/InstanceStruct.ts';
+import {COPY_BITS, InstanceStruct, MAX_COPIES} from '../gpu/InstanceStruct.ts';
 
 type ModelShader = {
-  /** Declares `gs_uniforms` */
-  readonly uniforms?: string;
-  /** Code of the user, which has `moveVertex()` */
-  readonly vertex?: string;
-  /** Code of the user, which has `shade()` */
-  readonly fragment?: string;
+  /** Declares the uniforms and the buffers of the user */
+  readonly inputs?: string;
+  /** Whether the code of the user has `moveVertex()` */
+  readonly hasVertex?: boolean;
+  /** Whether the code of the user has `shade()` */
+  readonly hasFragment?: boolean;
 };
 
 // Names that begin with gs_ are public, and listed in docs/guide.md. Their meaning must not change.
@@ -18,6 +18,7 @@ struct gs_Vertex {
   normal: vec3f,
   uv: vec2f,
   modelPosition: vec3f,
+  copyIndex: u32,
 }
 
 struct gs_Surface {
@@ -25,6 +26,7 @@ struct gs_Surface {
   normal: vec3f,
   uv: vec2f,
   color: vec4f,
+  copyIndex: u32,
 }
 
 struct gs_Output {
@@ -65,6 +67,15 @@ ${InstanceStruct.wgsl}
 
 override gs_internal_IS_OPAQUE: bool = true;
 override gs_internal_IS_MASK: bool = false;
+override gs_internal_HAS_COPIES: bool = false;
+
+fn gs_internal_getInstance(instanceIndex: u32) -> gs_internal_Instance {
+  return gs_internal_instances[select(instanceIndex, instanceIndex >> ${COPY_BITS}u, gs_internal_HAS_COPIES)];
+}
+
+fn gs_internal_getCopyIndex(instanceIndex: u32) -> u32 {
+  return select(0u, instanceIndex & ${MAX_COPIES - 1}u, gs_internal_HAS_COPIES);
+}
 
 struct gs_internal_VertexOutput {
   @builtin(position) position: vec4f,
@@ -84,12 +95,13 @@ struct gs_internal_VertexInput {
 
 const createVertexWgsl = (hasHook: boolean): string => /* wgsl */`
 fn gs_internal_place(position: vec3f, normal: vec3f, uv: vec2f, instanceIndex: u32) -> gs_internal_VertexOutput {
-  let instance = gs_internal_instances[instanceIndex];
+  let instance = gs_internal_getInstance(instanceIndex);
   var vertex: gs_Vertex;
   vertex.position = (instance.model * vec4f(position, 1.0)).xyz;
   vertex.normal = instance.normalMatrix * normal;
   vertex.uv = uv;
   vertex.modelPosition = position;
+  vertex.copyIndex = gs_internal_getCopyIndex(instanceIndex);
   ${hasHook ? 'vertex.normal = normalize(vertex.normal);\n  vertex = moveVertex(vertex);' : ''}
 
   var output: gs_internal_VertexOutput;
@@ -121,7 +133,7 @@ fn gs_internal_skinnedVertexMain(
   @location(3) joints: vec4f,
   @location(4) weights: vec4f,
 ) -> gs_internal_VertexOutput {
-  let index = vec4u(joints) + u32(gs_internal_instances[input.instanceIndex].firstBone);
+  let index = vec4u(joints) + u32(gs_internal_getInstance(input.instanceIndex).firstBone);
   let bone =
     gs_internal_bones[index.x] * weights.x + gs_internal_bones[index.y] * weights.y +
     gs_internal_bones[index.z] * weights.z + gs_internal_bones[index.w] * weights.w;
@@ -133,12 +145,13 @@ fn gs_internal_skinnedVertexMain(
 const createFragmentWgsl = (hasHook: boolean): string => /* wgsl */`
 // Discards what a mask cuts out
 fn gs_internal_getColor(input: gs_internal_VertexOutput, isFront: bool) -> vec4f {
-  let instance = gs_internal_instances[input.instanceIndex];
+  let instance = gs_internal_getInstance(input.instanceIndex);
   var surface: gs_Surface;
   surface.position = input.worldPosition;
   // the back of a double-sided surface is lit from its own side
   surface.normal = normalize(input.normal) * select(-1.0, 1.0, isFront);
   surface.uv = input.uv;
+  surface.copyIndex = gs_internal_getCopyIndex(input.instanceIndex);
   surface.color = instance.baseColor * textureSample(gs_internal_baseColorTexture, gs_internal_baseColorSampler, input.uv);
 
   let output = ${hasHook ? 'shade' : 'gs_createOutput'}(surface);
@@ -161,16 +174,14 @@ fn gs_internal_fragmentMain(input: gs_internal_VertexOutput, @builtin(front_faci
 }
 `;
 
-/** Code that draws models. The code of the user comes first, so that its line numbers are easy to find. */
-const createModelWgsl = ({uniforms = '', vertex, fragment}: ModelShader = {}): string => [
-  vertex ?? '',
-  fragment ?? '',
-  uniforms,
+/** Code that draws models, which comes after the code of the user */
+const createModelWgsl = ({inputs = '', hasVertex = false, hasFragment = false}: ModelShader = {}): string => [
+  inputs,
   PASS_WGSL,
   PUBLIC_WGSL,
   INPUT_WGSL,
-  createVertexWgsl(vertex !== undefined),
-  createFragmentWgsl(fragment !== undefined),
+  createVertexWgsl(hasVertex),
+  createFragmentWgsl(hasFragment),
 ].join('\n');
 
 export {createModelWgsl};

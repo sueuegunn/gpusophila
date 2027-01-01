@@ -7,7 +7,7 @@ import type {CanvasTarget} from './CanvasTarget.ts';
 import {writeColor, type ColorMode} from './colorMode.ts';
 import type {Frame} from './Frame.ts';
 import {writeDirection, type ShadowMap} from './ShadowMap.ts';
-import {alignUp, defineStruct} from './struct.ts';
+import {UNIFORM_BYTE_STRIDE, alignUp, defineStruct} from './struct.ts';
 import type {Viewport} from './Viewport.ts';
 
 type PassOptions = {
@@ -50,8 +50,7 @@ const PassStruct = defineStruct('gs_internal_Pass', {
   shadowReach: 'f32',
 });
 
-// the largest minUniformBufferOffsetAlignment that WebGPU allows
-const PASS_BYTE_STRIDE = alignUp(PassStruct.byteSize, 256);
+const PASS_BYTE_STRIDE = alignUp(PassStruct.byteSize, UNIFORM_BYTE_STRIDE);
 
 const DEFAULT_AMBIENT = Color.linear(0.1, 0.1, 0.1);
 const BLACK = Color.linear(0, 0, 0);

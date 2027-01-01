@@ -9,7 +9,7 @@ const define = (target: object, name: string, value: unknown): void => {
 // constants and objects that exist only in a browser
 define(globalThis, 'GPUBufferUsage', {INDEX: 16, VERTEX: 32, UNIFORM: 64, STORAGE: 128, COPY_DST: 8});
 define(globalThis, 'GPUTextureUsage', {COPY_DST: 2, TEXTURE_BINDING: 4, RENDER_ATTACHMENT: 16});
-define(globalThis, 'GPUShaderStage', {VERTEX: 1, FRAGMENT: 2});
+define(globalThis, 'GPUShaderStage', {VERTEX: 1, FRAGMENT: 2, COMPUTE: 4});
 define(globalThis, 'devicePixelRatio', 1);
 define(globalThis.navigator, 'gpu', {getPreferredCanvasFormat: () => 'bgra8unorm'});
 
@@ -33,8 +33,14 @@ const createFakeGpu = (options: GpuOptions = {}, shaderMessages: readonly Partia
     'setViewport', 'setScissorRect', 'setBindGroup', 'setPipeline', 'setVertexBuffer', 'setIndexBuffer',
     'draw', 'drawIndexed', 'end',
   ].map((name) => [name, record(name)]));
+  const computeEncoder = Object.fromEntries([
+    'setPipeline', 'setBindGroup', 'dispatchWorkgroups', 'end',
+  ].map((name) => [name, record(`compute.${name}`)]));
   const device = {
-    limits: {maxTextureDimension2D: 8192},
+    limits: {
+      maxTextureDimension2D: 8192, maxStorageBuffersPerShaderStage: 8, maxComputeWorkgroupsPerDimension: 65535,
+      maxStorageBufferBindingSize: 2 ** 27, maxBufferSize: 2 ** 28,
+    },
     lost: new Promise<GPUDeviceLostInfo>((resolve) => {
       lose = resolve;
     }),
@@ -47,13 +53,12 @@ const createFakeGpu = (options: GpuOptions = {}, shaderMessages: readonly Partia
         calls.push({name: 'writeBuffer', args: [buffer, offset, data.slice(start, start + length)]});
       },
     },
-    createBuffer: record('createBuffer', (descriptor) => ({
-      descriptor,
-      size: descriptor.size,
-      getMappedRange: () => new ArrayBuffer(descriptor.size),
-      unmap: () => {},
-      destroy: record('buffer.destroy'),
-    })),
+    createBuffer: record('createBuffer', (descriptor) => {
+      const mapped = new ArrayBuffer(descriptor.mappedAtCreation ? descriptor.size : 0);
+      return {
+        descriptor, mapped, size: descriptor.size, getMappedRange: () => mapped, unmap: () => {}, destroy: record('buffer.destroy'),
+      };
+    }),
     createTexture: record('createTexture', createTexture),
     createBindGroupLayout: record('createBindGroupLayout', () => ({})),
     createBindGroup: record('createBindGroup', (descriptor) => ({descriptor})),
@@ -63,7 +68,9 @@ const createFakeGpu = (options: GpuOptions = {}, shaderMessages: readonly Partia
     popErrorScope: async () => null,
     createRenderPipeline: record('createRenderPipeline', (descriptor) => ({descriptor, getBindGroupLayout: () => ({})})),
     createSampler: record('createSampler', () => ({})),
+    createComputePipeline: record('createComputePipeline', () => ({})),
     createCommandEncoder: record('createCommandEncoder', () => ({
+      beginComputePass: () => computeEncoder,
       beginRenderPass: record('beginRenderPass', () => passEncoder),
       finish: () => ({}),
     })),
