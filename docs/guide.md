@@ -116,7 +116,17 @@ fox.applyAnimation('Walk', seconds % foxPack.getAnimationDuration('Walk'));
 - **You manage the time.** It does not loop by itself: before the first keyframe and after the last one, the pose does not change. To change the speed, add up the time yourself instead of multiplying it, or the pose jumps.
 - `foxPack.animationNames` lists the names. An unknown name throws an error. Animations without a name are `animation0` and so on, and a repeated name gets its index, such as `Walk#3`.
 - Call it once for each instance in a frame, before `draw()`. Skip it for what is not visible.
-- Mixing two animations is not supported yet.
+
+`blendAnimation(name, seconds, weight)` moves the current pose toward another animation. Weight 0 keeps the current pose, and 1 is the other animation.
+
+```ts
+fox.applyAnimation('Walk', walkSeconds);
+fox.blendAnimation('Run', runSeconds, 0.3); // 70% walk and 30% run
+```
+
+- To change smoothly from one animation to another, raise the weight from 0 to 1 over about 0.3 seconds. [demo/scenes/fox.ts](../demo/scenes/fox.ts) also handles a change in the middle of another.
+- To mix steps of different lengths, give both the same ratio of their durations, or the feet do not match. See [demo/scenes/blend.ts](../demo/scenes/blend.ts).
+- Each blend costs about as much as another `applyAnimation()`, so skip those whose weight is 0.
 
 ## Transparency
 

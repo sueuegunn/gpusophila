@@ -27,6 +27,9 @@ type Renderable = {
   readonly skin: SkinPose | null;
 };
 
+// poses before a blend, reused by every instance to allocate nothing in the render loop
+const previousPoses: Transform[] = [];
+
 const createPoses = (roots: readonly AssetNode[]): Map<AssetNode, NodePose> => {
   const poses = new Map<AssetNode, NodePose>();
   const visit = (node: AssetNode, parent: NodePose | null): void => {
@@ -102,6 +105,28 @@ class ModelInstance {
     }
     for (const channel of channels) {
       applyChannel(channel, seconds, this.poses.get(channel.node)!.transform);
+    }
+  }
+
+  /**
+   * Moves the current pose toward the pose at a time of another animation. \
+   * Weight 0 keeps the current pose, and 1 is the same as `applyAnimation()`.
+   */
+  blendAnimation(name: string, seconds: number, weight: number): void {
+    if (!(weight >= 0 && weight <= 1)) {
+      fail(`instance.blendAnimation(): weight is ${weight}, but it must be from 0 to 1. Limit it with Math.min() and Math.max().`);
+    }
+    const {poseList} = this;
+    for (let i = previousPoses.length; i < poseList.length; i++) {
+      previousPoses.push(new Transform());
+    }
+    for (let i = 0; i < poseList.length; i++) {
+      previousPoses[i].copy(poseList[i].transform);
+    }
+    this.applyAnimation(name, seconds);
+    for (let i = 0; i < poseList.length; i++) {
+      const {transform} = poseList[i];
+      transform.copy(previousPoses[i].mix(transform, weight));
     }
   }
 

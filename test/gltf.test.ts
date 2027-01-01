@@ -306,6 +306,27 @@ test('rotations are interpolated like mathue does', () => {
   }
 });
 
+test('a blend mixes the current pose with another animation', async () => {
+  const pack = await loadSkinned();
+  const instance = pack!.instantiate();
+  const [first, second] = instance.skins[0].joints;
+  const blend = (weight: number): number[] => {
+    instance.applyAnimation('Move', 4);
+    instance.blendAnimation('Turn', 2, weight);
+    const {a, d} = second.transform.rotation;
+    return [first.transform.position.x, 2 * Math.atan2(d, a) * 180 / Math.PI].map((value) => Math.round(value * 1000) / 1000);
+  };
+  // `Move` puts the first joint at 20. `Turn` does not move it, so it is at its original 1, and turns the second by 90 degrees.
+  expect([0, 0.25, 0.5, 1].map(blend)).toEqual([[20, 0], [15.25, 22.5], [10.5, 45], [1, 90]]);
+
+  instance.applyAnimation('Move', 4);
+  for (const weight of [-0.1, 1.1, NaN]) {
+    expect(() => instance.blendAnimation('Turn', 2, weight)).toThrow('from 0 to 1');
+  }
+  expect(() => instance.blendAnimation('Walk', 2, 0.5)).toThrow('Move, Step, Turn');
+  expect(first.transform.position.x).toBe(20);
+});
+
 test('instances do not share their poses, and mistakes in an animation throw', async () => {
   const pack = await loadSkinned();
   const [moved, still] = [pack!.instantiate(), pack!.instantiate()];

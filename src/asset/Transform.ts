@@ -22,6 +22,14 @@ class Transform {
     return this;
   }
 
+  /** Moves this toward the other. 0 keeps this, and 1 is the other. */
+  mix(other: Transform, weight: number): Transform {
+    this.position.lerp(other.position, weight);
+    this.rotation.slerp(other.rotation, weight);
+    this.scale.lerp(other.scale, weight);
+    return this;
+  }
+
   /** Multiplies this transform to the right of the matrix */
   multiplyTo(matrix: Matrix4): Matrix4 {
     return matrix

@@ -82,6 +82,7 @@ const drawAll = (pass) => {
     standard.draw(pass, instances);
     for (let j = 0; j < FOXES; j++) {
       foxes[j].applyAnimation('Walk', times[1 + i + j]);
+      foxes[j].blendAnimation('Run', times[1 + i + j], times[1 + i]);
     }
     standard.draw(pass, foxes);
   }
