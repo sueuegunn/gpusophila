@@ -1,0 +1,32 @@
+name: Publish
+on:
+  push:
+    tags:
+      - '0.*'
+permissions:
+  id-token: write
+  contents: read
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+        with: { bun-version: 1.3.14 }
+      - uses: actions/setup-node@v7
+        with: { node-version: 24 }
+      - name: Check that the tag matches package.json
+        run: test "$GITHUB_REF_NAME" = "$(jq -r .version package.json)"
+      - run: bun install --frozen-lockfile
+      - run: bun run check
+      # 0.1.0 was published by hand, because npm accepts a trusted publisher only for an existing package
+      - name: Publish to npm
+        if: github.ref_name != '0.1.0'
+        run: npm publish --provenance --access public
+  github-release:
+    needs: publish
+    permissions:
+      contents: write
+    uses: ./.github/workflows/github-release.yml
+    with:
+      tag: ${{ github.ref_name }}
