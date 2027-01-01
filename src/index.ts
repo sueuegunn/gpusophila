@@ -8,6 +8,7 @@ import {Color} from './Color.ts';
 import type {CanvasTarget, CanvasTargetOptions} from './gpu/CanvasTarget.ts';
 import type {ColorMode} from './gpu/colorMode.ts';
 import type {Frame} from './gpu/Frame.ts';
+import {GltfLoader, type GltfLoadOptions} from './gltf/GltfLoader.ts';
 import {Gpu, type GpuOptions, type GpuRequestOptions} from './gpu/Gpu.ts';
 import type {Pass, PassOptions} from './gpu/Pass.ts';
 import type {Viewport} from './gpu/Viewport.ts';
@@ -18,6 +19,7 @@ export {
   BoxFactory,
   Color,
   DirectionalLight,
+  GltfLoader,
   Gpu,
   PerspectiveCamera,
   StandardRenderer,
@@ -34,6 +36,7 @@ export type {
   CanvasTargetOptions,
   ColorMode,
   DirectionalLightOptions,
+  GltfLoadOptions,
   GpuOptions,
   GpuRequestOptions,
   PassOptions,
