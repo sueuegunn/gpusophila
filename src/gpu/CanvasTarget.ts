@@ -26,6 +26,9 @@ const calculateCanvasSize = (cssSize: Size, pixelRatio: number, maxLength: numbe
   };
 };
 
+/** With MSAA, the samples are drawn to `view` and their average goes to `resolveTarget` */
+type ColorAttachmentViews = {readonly view: GPUTextureView; readonly resolveTarget?: GPUTextureView};
+
 /**
  * A canvas to draw to, with the depth and MSAA textures that follow its size. \
  * Changes of `samples` and `maxPixelRatio` apply from the first pass of a frame.
@@ -107,9 +110,19 @@ class CanvasTarget {
     this.resize();
   }
 
+  /** @internal The same as `screen` of a framebuffer */
+  get screen(): CanvasTarget {
+    return this;
+  }
+
   /** @internal */
-  getFormat(mode: ColorMode): GPUTextureFormat {
-    return mode === 'linear' ? this.srgbFormat : this.format;
+  get pixels(): Size {
+    return this.canvas;
+  }
+
+  /** @internal */
+  getFormats(mode: ColorMode): [GPUTextureFormat] {
+    return [mode === 'linear' ? this.srgbFormat : this.format];
   }
 
   private resize(): void {
@@ -139,16 +152,16 @@ class CanvasTarget {
   }
 
   /** @internal */
-  createColorAttachment(mode: ColorMode): {view: GPUTextureView; resolveTarget?: GPUTextureView} {
-    const format = this.getFormat(mode);
+  createColorAttachments(mode: ColorMode): [ColorAttachmentViews] {
+    const [format] = this.getFormats(mode);
     const canvasView = this.context.getCurrentTexture().createView({format});
     if (this._frameSamples === 1) {
       this.multisampled?.destroy();
       this.multisampled = null;
-      return {view: canvasView};
+      return [{view: canvasView}];
     }
     this.multisampled = this.fit(this.multisampled, this.format, [this.srgbFormat]);
-    return {view: this.multisampled.createView({format}), resolveTarget: canvasView};
+    return [{view: this.multisampled.createView({format}), resolveTarget: canvasView}];
   }
 
   /** @internal */
@@ -180,4 +193,4 @@ class CanvasTarget {
 }
 
 export {CanvasTarget, DEPTH_FORMAT, calculateCanvasSize};
-export type {CanvasTargetOptions};
+export type {CanvasTargetOptions, ColorAttachmentViews};

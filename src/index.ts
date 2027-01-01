@@ -10,7 +10,7 @@ import type {CanvasTarget, CanvasTargetOptions} from './gpu/CanvasTarget.ts';
 import type {ColorMode} from './gpu/colorMode.ts';
 import type {Frame} from './gpu/Frame.ts';
 import type {
-  Framebuffer, FramebufferFormat, FramebufferOptions, FramebufferPassOptions, FramebufferTextures,
+  Framebuffer, FramebufferFormat, FramebufferOptions, FramebufferPassOptions, FramebufferTextures, PictureFramebuffer,
 } from './gpu/Framebuffer.ts';
 import {GltfLoader, type GltfLoadOptions} from './gltf/GltfLoader.ts';
 import {Gpu, type GpuOptions, type GpuRequestOptions} from './gpu/Gpu.ts';
@@ -20,6 +20,7 @@ import type {Viewport} from './gpu/Viewport.ts';
 import {DirectionalLight, type DirectionalLightOptions} from './light/DirectionalLight.ts';
 import {ComputeShader, type ComputeOptions, type ComputeShaderOptions} from './shader/ComputeShader.ts';
 import type {UniformFields, UniformValues} from './shader/fields.ts';
+import {ScreenShader, type RunScreenOptions, type ScreenShaderOptions, type ScreenShaderTarget} from './shader/ScreenShader.ts';
 import type {BufferDeclarations, BufferValues, TextureDeclarations, TextureValues} from './shader/ShaderInputs.ts';
 import type {StorageBuffer, StorageBufferOptions, StorageFields, StorageItem} from './gpu/StorageBuffer.ts';
 import type {ShaderAlphaMode} from './renderer/ModelPipelines.ts';
@@ -34,6 +35,7 @@ export {
   GltfLoader,
   Gpu,
   PerspectiveCamera,
+  ScreenShader,
   ShaderRenderer,
   StandardRenderer,
   Transform,
@@ -63,6 +65,10 @@ export type {
   GpuRequestOptions,
   PassOptions,
   PerspectiveCameraOptions,
+  PictureFramebuffer,
+  RunScreenOptions,
+  ScreenShaderOptions,
+  ScreenShaderTarget,
   ShaderAlphaMode,
   ShaderCopiesOptions,
   ShaderDrawOptions,

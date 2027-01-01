@@ -83,8 +83,15 @@ fn gs_internal_encodeOutput(color: vec4f) -> vec4f {
 }
 `;
 
+/** What `shade()` of a user returns */
+const OUTPUT_WGSL = /* wgsl */`
+struct gs_Output {
+  color: vec4f,
+}
+`;
+
 const getFragmentConstants = (mode: ColorMode): Record<string, number> => {
   return {gs_internal_ENCODES_OUTPUT: mode === 'srgbBlend' ? 1 : 0};
 };
 
-export {PASS_WGSL, getFragmentConstants};
+export {OUTPUT_WGSL, PASS_WGSL, getFragmentConstants};

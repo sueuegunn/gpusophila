@@ -131,4 +131,50 @@ const READ = {
     }`,
 } as const;
 
-export {GHOST, LIGHTS, MARKS, MOVE, Mark, READ, RECORD, Scene, STRIPED, TINTED, VIEW_DIRECTION};
+const Picture = {color: 'rgba16float'} as const;
+
+/** Halves, which is seen only if colors brighter than 1 remain */
+const SHOW = {
+  uniforms: {strength: 'f32'},
+  textures: {picture: Picture},
+  fragment: `
+    fn shade(pixel: gs_Pixel) -> gs_Output {
+      var output = gs_createColor(gs_read_picture(pixel.uv).color.rgb);
+      output.color = vec4f(output.color.rgb * gs_uniforms.strength, 1.0);
+      return output;
+    }`,
+} as const;
+
+/** The left half is black and the right half is white, in whole pixels */
+const HALVES = {
+  target: Picture,
+  fragment: `
+    fn write(pixel: gs_Pixel) -> gs_Texels {
+      var texels: gs_Texels;
+      texels.color = vec4f(vec3f(select(0.0, 1.0, pixel.pixel.x >= 1u)), 1.0);
+      return texels;
+    }`,
+} as const;
+
+/** The upper half reads a pixel, and the lower half blends its neighbors */
+const COMPARE = {
+  textures: {picture: Picture},
+  fragment: `
+    fn shade(pixel: gs_Pixel) -> gs_Output {
+      if (pixel.uv.y < 0.5) {
+        return gs_createColor(gs_read_picture(pixel.uv).color.rgb);
+      }
+      return gs_createColor(gs_sample_picture(pixel.uv).color.rgb);
+    }`,
+} as const;
+
+/** Where a pixel is, by each way to know it */
+const PLACE = {
+  fragment: `
+    fn shade(pixel: gs_Pixel) -> gs_Output {
+      let place = (vec2f(pixel.pixel) + 0.5) / pixel.size;
+      return gs_createColor(vec3f(pixel.uv, distance(place, pixel.uv) * 100.0));
+    }`,
+} as const;
+
+export {COMPARE, GHOST, HALVES, LIGHTS, MARKS, MOVE, Mark, PLACE, Picture, READ, RECORD, SHOW, Scene, STRIPED, TINTED, VIEW_DIRECTION};

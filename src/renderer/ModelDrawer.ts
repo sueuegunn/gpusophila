@@ -183,13 +183,15 @@ class ModelDrawer {
   }
 
   /** Throws if the shader and the pass do not write the same things */
-  private assertSameTarget({framebuffer}: Pass): void {
+  private assertSameTarget({framebuffer: drawn, format}: Pass): void {
     const {shader: {name}, targetKey} = this;
+    // any renderer without a target can draw a picture, even to a framebuffer
+    const framebuffer = format.kind === 'framebuffer' ? drawn : null;
     if (targetKey === (framebuffer?.texturesKey ?? null)) {
       return;
     }
     if (targetKey === null) {
-      fail(`${name}.draw(): this pass draws to a framebuffer, but the renderer does not. Draw the same instances with a ShaderRenderer that has \`target\`.`);
+      fail(`${name}.draw(): this pass draws to a framebuffer, but the renderer does not. Draw the same instances with a ShaderRenderer that has \`target\`, or draw their colors with frame.beginPass().`);
     }
     if (!framebuffer) {
       fail(`${name}.draw(): the renderer writes to a framebuffer. Use it in a pass of frame.beginFramebufferPass().`);

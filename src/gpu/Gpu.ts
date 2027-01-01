@@ -141,7 +141,7 @@ class Gpu {
     return occlusion;
   }
 
-  /** Creates textures that `frame.beginFramebufferPass()` draws to, and that shaders read */
+  /** Creates textures that passes or a ScreenShader draw to, and that shaders read */
   createFramebuffer<const Textures extends FramebufferTextures>(options: FramebufferOptions<Textures>): Framebuffer<Textures> {
     this.assertUsable('createFramebuffer()');
     const framebuffer = new Framebuffer(this, options);

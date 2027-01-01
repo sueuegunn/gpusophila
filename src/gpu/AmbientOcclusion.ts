@@ -2,6 +2,7 @@ import {Matrix4} from 'mathue';
 import type {Camera} from '../camera/Camera.ts';
 import {fail} from '../log.ts';
 import type {CanvasTarget} from './CanvasTarget.ts';
+import type {Framebuffer} from './Framebuffer.ts';
 import {fitTexture} from './fitTexture.ts';
 import type {Gpu} from './Gpu.ts';
 import {RAW_FORMAT, RESULT_FORMAT} from './OcclusionPipelines.ts';
@@ -88,14 +89,17 @@ class AmbientOcclusion {
   }
 
   /** @internal Throws if the result does not fit what a pass draws */
-  assertFits(target: CanvasTarget, viewProjection: Matrix4, isWhole: boolean): void {
-    if (target !== this.screen) {
+  assertFits({screen, pixels}: CanvasTarget | Framebuffer, viewProjection: Matrix4, isWhole: boolean): void {
+    if (screen !== this.screen) {
       fail('beginPass(): the occlusion was created for another canvas target.');
     }
     if (!isWhole) {
       fail('beginPass(): the occlusion covers the whole canvas, so it can not be used with a viewport.');
     }
-    const {canvas: {width, height}} = target;
+    const {canvas: {width, height}} = screen;
+    if (pixels.width !== width || pixels.height !== height) {
+      fail('beginPass(): the occlusion has the size of the canvas, so it can not be used with a framebuffer whose scale is not 1.');
+    }
     if (!this.result) {
       fail('beginPass(): nothing was drawn for the occlusion. Draw with frame.beginDepthPass() before this pass.');
     }

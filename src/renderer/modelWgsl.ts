@@ -1,6 +1,7 @@
-import {PASS_WGSL} from '../gpu/commonWgsl.ts';
-import {FORMATS, type FramebufferTextures} from '../gpu/Framebuffer.ts';
+import {OUTPUT_WGSL, PASS_WGSL} from '../gpu/commonWgsl.ts';
+import type {FramebufferTextures} from '../gpu/Framebuffer.ts';
 import {COPY_BITS, InstanceStruct, MAX_COPIES} from '../gpu/InstanceStruct.ts';
+import {createTexelsWgsl} from '../shader/texelsWgsl.ts';
 
 type ModelShader = {
   /** Declares the uniforms and the buffers of the user */
@@ -35,10 +36,7 @@ struct gs_Surface {
   pixel: vec2u,
 }
 
-struct gs_Output {
-  color: vec4f,
-}
-
+${OUTPUT_WGSL}
 fn gs_getAmbient() -> vec3f {
   return gs_internal_getAmbient();
 }
@@ -201,28 +199,17 @@ fn gs_internal_fragmentMain(input: gs_internal_VertexOutput, @builtin(front_faci
 `;
 
 /** Writes what the user decides to the textures of a framebuffer */
-const createWriteWgsl = (target: FramebufferTextures): string => {
-  const entries = Object.entries(target).map(([name, format]) => ({name, type: FORMATS[format].type}));
-  return /* wgsl */`
-struct gs_Texels {
-${entries.map(({name, type}) => `  ${name}: ${type},`).join('\n')}
-}
-
-struct gs_internal_Targets {
-${entries.map(({type}, index) => `  @location(${index}) target${index}: ${type},`).join('\n')}
-}
-
+const createWriteWgsl = (target: FramebufferTextures): string => /* wgsl */`
+${createTexelsWgsl(target)}
 @fragment
 fn gs_internal_writeMain(input: gs_internal_VertexOutput, @builtin(front_facing) isFront: bool) -> gs_internal_Targets {
   let surface = gs_internal_getSurface(input, isFront);
   if (gs_internal_isCut(input, surface.color.a)) {
     discard;
   }
-  let texels = write(surface);
-  return gs_internal_Targets(${entries.map(({name}) => `texels.${name}`).join(', ')});
+  return gs_internal_toTargets(write(surface));
 }
 `;
-};
 
 /** Code that draws models, which comes after the code of the user */
 const createModelWgsl = ({inputs = '', hasVertex = false, hasFragment = false, target}: ModelShader = {}): string => [

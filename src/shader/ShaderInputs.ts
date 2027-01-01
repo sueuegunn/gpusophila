@@ -69,6 +69,15 @@ type CachedBindGroup = {
   readonly bindGroup: GPUBindGroup;
 };
 
+/** Throws at a buffer that the code of a renderer would write to */
+const checkReadOnly = (owner: string, buffers: BufferDeclarations): void => {
+  if (Object.values(buffers).some(({access}) => access === 'write')) {
+    fail(`${owner}.create(): a renderer can only read buffers. Use the access "read", and write to them with a ComputeShader.`);
+  }
+};
+
+const canFilter = (textures: FramebufferTextures): boolean => Object.values(textures).every((format) => FORMATS[format].filterable);
+
 /** Uniforms, storage buffers and framebuffers that a user declares for one shader, in one bind group */
 class ShaderInputs {
   /** Declares everything in WGSL */
@@ -88,6 +97,8 @@ class ShaderInputs {
   private readonly current: StorageBuffer[];
   private readonly textureBindings: readonly TextureBinding[];
   private readonly currentFramebuffers: Framebuffer[];
+  /** Exists if the shader may blend neighbors of a framebuffer */
+  private readonly sampler: GPUSampler | null;
   private cache: CachedBindGroup[];
 
   constructor(gpu: Gpu, options: ShaderInputsOptions) {
@@ -107,6 +118,9 @@ class ShaderInputs {
     this.current = [];
     this.currentFramebuffers = [];
     this.cache = [];
+    this.sampler = this.textureBindings.some((binding) => canFilter(binding.textures))
+      ? gpu.device.createSampler({label: `gpusophila ${owner}`, magFilter: 'linear', minFilter: 'linear'})
+      : null;
     this.wgsl = this.createWgsl(buffers, group) + this.createTextureWgsl(group);
     this.layout = this.createLayout(options.visibility);
   }
@@ -141,10 +155,19 @@ class ShaderInputs {
     }
   }
 
-  /** Declares a function for each framebuffer, which reads all of its textures at a place */
+  /** Throws if the code blends neighbors of what can not be blended, whose function does not exist */
+  checkSampling(code: string): void {
+    for (const {name, textures} of this.textureBindings) {
+      if (!canFilter(textures) && new RegExp(`\\bgs_sample_${name}\\b`).test(code)) {
+        fail(`${this.owner}.create(): gs_sample_${name}() does not exist, because textures.${name} has 32-bit floats, which the GPU can not blend. Use gs_read_${name}(), or put the others in another framebuffer.`);
+      }
+    }
+  }
+
+  /** Declares functions for each framebuffer, which read all of its textures at a place */
   private createTextureWgsl(group: number): string {
     let binding = this.bindings.length + 1;
-    return this.textureBindings.map(({name, textures}) => {
+    const wgsl = this.textureBindings.map(({name, textures}) => {
       const entries = Object.entries(textures).map(([member, format]) => ({member, ...FORMATS[format], texture: `gs_internal_texture${binding}`, binding: binding++}));
       const declarations = entries.map(({texture, binding: number}) => `@group(${group}) @binding(${number}) var ${texture}: texture_2d<f32>;`);
       const reads = entries.map(({member, texture, swizzle}) => `  texels.${member} = textureLoad(${texture}, place, 0).${swizzle};`);
@@ -160,8 +183,14 @@ fn gs_read_${name}(uv: vec2f) -> gs_Texels_${name} {
 ${reads.join('\n')}
   return texels;
 }
+${canFilter(textures) ? `fn gs_sample_${name}(uv: vec2f) -> gs_Texels_${name} {
+  var texels: gs_Texels_${name};
+${entries.map(({member, texture, swizzle}) => `  texels.${member} = textureSampleLevel(${texture}, gs_internal_sampler, uv, 0.0).${swizzle};`).join('\n')}
+  return texels;
+}` : ''}
 `;
     }).join('');
+    return wgsl + (this.sampler ? `@group(${group}) @binding(${binding}) var gs_internal_sampler: sampler;\n` : '');
   }
 
   private createWgsl(buffers: BufferDeclarations, group: number): string {
@@ -184,10 +213,13 @@ ${reads.join('\n')}
       return {binding: index + 1, visibility, buffer: {type: access === 'write' ? 'storage' : 'read-only-storage'}};
     });
     for (const {textures} of textureBindings) {
-      for (const _ of Object.keys(textures)) {
-        // 32-bit floats can not be filtered
-        entries.push({binding: entries.length + 1, visibility, texture: {sampleType: 'unfilterable-float'}});
+      for (const format of Object.values(textures)) {
+        const sampleType = FORMATS[format].filterable ? 'float' : 'unfilterable-float';
+        entries.push({binding: entries.length + 1, visibility, texture: {sampleType}});
       }
+    }
+    if (this.sampler) {
+      entries.push({binding: entries.length + 1, visibility, sampler: {type: 'filtering'}});
     }
     if (writer) {
       entries.push({binding: 0, visibility, buffer: {type: 'uniform', hasDynamicOffset: true, minBindingSize: writer.byteSize}});
@@ -263,10 +295,10 @@ ${reads.join('\n')}
         fail(`${this.owner}: textures.${name} has {${framebuffer.texturesKey}}, but the shader declares {${texturesKey}}. Use the same object for both.`);
       }
       if (framebuffer === drawn) {
-        fail(`${this.owner}: textures.${name} is what this pass draws to, and it can not be read at the same time. Use another framebuffer.`);
+        fail(`${this.owner}: textures.${name} is what this draws to, and it can not be read at the same time. Use another framebuffer.`);
       }
       if (!framebuffer.hasPicture) {
-        fail(`${this.owner}: nothing was drawn to textures.${name}. Draw to it with frame.beginFramebufferPass() before this pass.`);
+        fail(`${this.owner}: nothing was drawn to textures.${name}. Draw to it before this, such as with frame.beginFramebufferPass().`);
       }
       this.currentFramebuffers[i] = framebuffer;
     }
@@ -306,11 +338,14 @@ ${reads.join('\n')}
   }
 
   private createBindGroup(chunkIndex: number): GPUBindGroup {
-    const {layout, writer, current, currentFramebuffers, gpu: {device, frameData}} = this;
+    const {layout, writer, sampler, current, currentFramebuffers, gpu: {device, frameData}} = this;
     const entries = current.map(({buffer}, index): GPUBindGroupEntry => ({binding: index + 1, resource: {buffer}}));
     const views = currentFramebuffers.map((framebuffer) => framebuffer.views);
     for (const view of views.flat()) {
       entries.push({binding: entries.length + 1, resource: view});
+    }
+    if (sampler) {
+      entries.push({binding: entries.length + 1, resource: sampler});
     }
     if (writer) {
       entries.push({binding: 0, resource: {...frameData.uniforms.getBinding(chunkIndex), size: writer.byteSize}});
@@ -325,5 +360,5 @@ ${reads.join('\n')}
   }
 }
 
-export {ShaderInputs};
+export {ShaderInputs, checkReadOnly};
 export type {AnyInputValues, BufferDeclarations, BufferValues, None, ShaderInputValues, TextureDeclarations, TextureValues};

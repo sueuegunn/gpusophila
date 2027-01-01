@@ -5,7 +5,7 @@ import {fail} from '../log.ts';
 import {OCCLUSION_DEPTH_FORMAT, type AmbientOcclusion, type DepthPassOptions} from './AmbientOcclusion.ts';
 import {DEPTH_FORMAT, type CanvasTarget} from './CanvasTarget.ts';
 import {toAttachmentColor, type ColorMode} from './colorMode.ts';
-import type {Framebuffer, FramebufferPassOptions, FramebufferTextures} from './Framebuffer.ts';
+import {Framebuffer, type FramebufferPassOptions, type FramebufferTextures} from './Framebuffer.ts';
 import type {Gpu} from './Gpu.ts';
 import {
   Pass, PASS_BYTE_STRIDE, PassStruct, writeDepthPassUniforms, writePassUniforms, writeShadowPassUniforms, type PassOptions,
@@ -13,7 +13,8 @@ import {
 import {SHADOW_FORMAT, type ShadowMap, type ShadowPassOptions} from './ShadowMap.ts';
 import type {ComputeOptions, ComputeShader} from '../shader/ComputeShader.ts';
 import type {UniformFields} from '../shader/fields.ts';
-import type {BufferDeclarations} from '../shader/ShaderInputs.ts';
+import type {RunScreenOptions, ScreenShader, ScreenShaderTarget} from '../shader/ScreenShader.ts';
+import type {BufferDeclarations, TextureDeclarations} from '../shader/ShaderInputs.ts';
 import {toPixelRect, type Viewport} from './Viewport.ts';
 
 type FrameTarget = AmbientOcclusion | CanvasTarget | ShadowMap | Framebuffer;
@@ -39,7 +40,7 @@ class Frame {
   /** Targets whose settings and size are fixed for this frame */
   private readonly preparedTargets: Set<CanvasTarget>;
   /** Targets that already have a picture of this frame */
-  private readonly drawnTargets: Set<CanvasTarget>;
+  private readonly drawnTargets: Set<CanvasTarget | Framebuffer>;
   private pass: Pass | null;
   private _isSubmitted: boolean;
 
@@ -66,22 +67,24 @@ class Frame {
     if (occlusion) {
       this.assertTarget('beginPass()', occlusion);
     }
-    this.prepareTarget(target);
+    const framebuffer = target instanceof Framebuffer ? target : undefined;
+    framebuffer?.assertPicture(colorMode);
+    this.prepareTarget('beginPass()', target);
 
-    const {width, height} = target.canvas;
+    const {width, height} = target.pixels;
     const rect = toPixelRect(viewport, width, height);
     const aspect = Math.max(1, rect.width) / Math.max(1, rect.height);
     // checks the camera and the light even if nothing is drawn
     const isWhole = rect.width === width && rect.height === height;
-    writePassUniforms(uniforms, options, target.canvas, aspect, colorMode, (viewProjection) => {
+    writePassUniforms(uniforms, options, target.pixels, aspect, colorMode, (viewProjection) => {
       if (!this.gpu.isLost) {
         occlusion?.assertFits(target, viewProjection, isWhole);
       }
     });
 
     const encoder = this.beginEncoder(target, colorMode, isWhole ? clear : undefined);
-    this.pass = new Pass(this, encoder, {format: {
-      kind: 'screen', color: target.getFormat(colorMode), depth: DEPTH_FORMAT, samples: target.frameSamples, colorMode,
+    this.pass = new Pass(this, encoder, {framebuffer, format: {
+      kind: 'screen', color: target.getFormats(colorMode)[0], depth: DEPTH_FORMAT, samples: target.frameSamples, colorMode,
     }});
     if (encoder) {
       encoder.setViewport(rect.x, rect.y, rect.width, rect.height, 0, 1);
@@ -130,8 +133,7 @@ class Frame {
   beginDepthPass(options: DepthPassOptions): Pass {
     const {target} = options;
     this.assertCanBegin('beginDepthPass()', target);
-    this.assertTarget('beginDepthPass()', target.screen);
-    this.prepareTarget(target.screen);
+    this.prepareTarget('beginDepthPass()', target);
     writeDepthPassUniforms(uniforms, options, target.screen.canvas);
     const eye = uniforms.slice(PassStruct.offsets.eye, PassStruct.offsets.eye + 4);
 
@@ -152,15 +154,13 @@ class Frame {
     if (shadow) {
       this.assertTarget(name, shadow);
     }
-    if (target.screen) {
-      this.assertTarget(name, target.screen);
-      this.prepareTarget(target.screen);
-    }
+    this.prepareTarget(name, target);
     const {width, height} = target.pixels;
     writePassUniforms(uniforms, {...options, light, clear: undefined}, target.pixels, width / height, 'linear');
     const clearColors = target.toClearColors(clear);
 
     const encoder = this.gpu.isLost || !this.encoder ? null : this.encoder.beginRenderPass(target.createAttachments(clearColors));
+    this.drawnTargets.add(target);
     if (encoder) {
       this.bindUniforms(encoder, shadow);
     }
@@ -168,10 +168,15 @@ class Frame {
     return this.pass;
   }
 
-  private prepareTarget(target: CanvasTarget): void {
-    if (!this.gpu.isLost && !this.preparedTargets.has(target)) {
-      this.preparedTargets.add(target);
-      target.prepare();
+  /** Applies the settings and the size of the canvas that decides the size of the target */
+  private prepareTarget(name: string, {screen}: {readonly screen: CanvasTarget | null}): void {
+    if (!screen) {
+      return;
+    }
+    this.assertTarget(name, screen);
+    if (!this.gpu.isLost && !this.preparedTargets.has(screen)) {
+      this.preparedTargets.add(screen);
+      screen.prepare();
     }
   }
 
@@ -189,6 +194,30 @@ class Frame {
     }
     if (this.encoder && !this.gpu.isLost) {
       shader.run(this.encoder, options);
+    }
+  }
+
+  /**
+   * Runs the code of the shader for every pixel of the target, such as to change a picture that was drawn to a framebuffer. \
+   * A later `beginPass()` of the same target without `clear` is drawn over the result.
+   */
+  runScreen<
+    Uniforms extends UniformFields, Buffers extends BufferDeclarations<'read'>, Textures extends TextureDeclarations, Target extends ScreenShaderTarget,
+  >(
+    shader: ScreenShader<Uniforms, Buffers, Textures, Target>,
+    options: NoInfer<RunScreenOptions<Uniforms, Buffers, Textures, Target>>,
+  ): void {
+    const name = 'frame.runScreen()';
+    const target: CanvasTarget | Framebuffer = options.target;
+    this.assertCanBegin(name, target);
+    if (shader.gpu !== this.gpu) {
+      fail(`${name}: the shader was created by another Gpu. Create it with the same Gpu.`);
+    }
+    shader.assertFits(target);
+    this.prepareTarget(name, target);
+    if (this.encoder && !this.gpu.isLost) {
+      shader.run(this.encoder, target, options);
+      this.drawnTargets.add(target);
     }
   }
 
@@ -216,7 +245,7 @@ class Frame {
   }
 
   /** Returns `null` if the device was lost */
-  private beginEncoder(target: CanvasTarget, colorMode: ColorMode, clear?: Color): GPURenderPassEncoder | null {
+  private beginEncoder(target: CanvasTarget | Framebuffer, colorMode: ColorMode, clear?: Color): GPURenderPassEncoder | null {
     const {encoder, drawnTargets} = this;
     if (!encoder || this.gpu.isLost) {
       return null;
@@ -225,7 +254,7 @@ class Frame {
     // the textures may have the picture of an older frame, so the first pass always clears them
     const isFirst = !drawnTargets.has(target);
     drawnTargets.add(target);
-    const {view, resolveTarget} = target.createColorAttachment(colorMode);
+    const [{view, resolveTarget}] = target.createColorAttachments(colorMode);
     return encoder.beginRenderPass({
       label: 'gpusophila pass',
       colorAttachments: [{

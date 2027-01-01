@@ -6,7 +6,7 @@ import type {Pass} from '../gpu/Pass.ts';
 import {fail} from '../log.ts';
 import type {UniformFields} from '../shader/fields.ts';
 import {checkCode, compile} from '../shader/shaderCode.ts';
-import {ShaderInputs, type BufferDeclarations, type None, type ShaderInputValues, type TextureDeclarations} from '../shader/ShaderInputs.ts';
+import {ShaderInputs, checkReadOnly, type BufferDeclarations, type None, type ShaderInputValues, type TextureDeclarations} from '../shader/ShaderInputs.ts';
 import {ModelDrawer} from './ModelDrawer.ts';
 import {isTransparent, type ShaderAlphaMode} from './ModelPipelines.ts';
 import {createModelWgsl} from './modelWgsl.ts';
@@ -18,7 +18,7 @@ type ShaderRendererOptions<Uniforms extends UniformFields, Buffers extends ReadO
   readonly uniforms?: Uniforms;
   /** Storage buffers that `draw()` receives, which the code reads by their names */
   readonly buffers?: Buffers;
-  /** Framebuffers that `draw()` receives, which the code reads with `gs_read_name(uv)` */
+  /** Framebuffers that `draw()` receives, which the code reads with `gs_read_name(uv)` or `gs_sample_name(uv)` */
   readonly textures?: Textures;
   /**
    * Textures of a framebuffer, to draw to them instead of the screen. \
@@ -60,9 +60,7 @@ const checkOptions = (gpu: Gpu, options: ShaderRendererOptions<UniformFields, Re
   if (fragment !== undefined) {
     checkCode(OWNER, 'fragment', fragment, target ? 'write' : 'fragment');
   }
-  if (Object.values<{access: string}>(buffers).some(({access}) => access === 'write')) {
-    fail('ShaderRenderer.create(): a renderer can only read buffers. Use the access "read", and write to them with a ComputeShader.');
-  }
+  checkReadOnly(OWNER, buffers);
   if (!target) {
     return;
   }
@@ -105,6 +103,7 @@ class ShaderRenderer<
       group: 3, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
       reservedBuffers: RESERVED_BUFFERS, reservedTextures: RESERVED_TEXTURES,
     });
+    inputs.checkSampling(`${vertex ?? ''}\n${fragment ?? ''}`);
     const libraryCode = createModelWgsl({inputs: inputs.wgsl, hasVertex: vertex !== undefined, hasFragment: fragment !== undefined, target});
     const module = await compile(gpu, OWNER, {vertex, fragment}, libraryCode);
     const drawer = new ModelDrawer(gpu, {name: 'shaderRenderer', module, alphaMode, inputLayout: inputs.layout, target});

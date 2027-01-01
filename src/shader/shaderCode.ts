@@ -6,6 +6,8 @@ const HOOKS = {
   vertex: {form: 'fn moveVertex(vertex: gs_Vertex) -> gs_Vertex', pattern: /\bfn\s+moveVertex\s*\(\s*\w+\s*:\s*gs_Vertex\s*,?\s*\)\s*->\s*gs_Vertex\b/},
   fragment: {form: 'fn shade(surface: gs_Surface) -> gs_Output', pattern: /\bfn\s+shade\s*\(\s*\w+\s*:\s*gs_Surface\s*,?\s*\)\s*->\s*gs_Output\b/},
   write: {form: 'fn write(surface: gs_Surface) -> gs_Texels', pattern: /\bfn\s+write\s*\(\s*\w+\s*:\s*gs_Surface\s*,?\s*\)\s*->\s*gs_Texels\b/},
+  screenShade: {form: 'fn shade(pixel: gs_Pixel) -> gs_Output', pattern: /\bfn\s+shade\s*\(\s*\w+\s*:\s*gs_Pixel\s*,?\s*\)\s*->\s*gs_Output\b/},
+  screenWrite: {form: 'fn write(pixel: gs_Pixel) -> gs_Texels', pattern: /\bfn\s+write\s*\(\s*\w+\s*:\s*gs_Pixel\s*,?\s*\)\s*->\s*gs_Texels\b/},
   compute: {form: 'fn compute(index: u32)', pattern: /\bfn\s+compute\s*\(\s*\w+\s*:\s*u32\s*,?\s*\)\s*\{/},
 } as const;
 
@@ -29,9 +31,9 @@ const FORBIDDEN: readonly {readonly pattern: RegExp; readonly advice: string}[] 
     advice: 'names that begin with gs_ belong to the library. Use another name.',
   },
   {
-    pattern: /\bgs_(?:Vertex|Surface|Output)\s*\(|\bvar\s+\w+\s*:\s*gs_(?:Vertex|Surface|Output)\s*;/,
+    pattern: /\bgs_(?:Vertex|Surface|Pixel|Output)\s*\(|\bvar\s+\w+\s*:\s*gs_(?:Vertex|Surface|Pixel|Output)\s*;/,
     advice: 'do not create the structs of the library from nothing, because they may get new members. ' +
-      'Copy the argument, or call gs_createOutput(surface), and change only the members that you need.',
+      'Copy the argument, or call gs_createOutput(surface) or gs_createColor(color), and change only the members that you need.',
   },
   {
     pattern: /\boverride\b/,

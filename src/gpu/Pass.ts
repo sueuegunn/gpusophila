@@ -6,14 +6,15 @@ import {fail} from '../log.ts';
 import type {AmbientOcclusion, DepthPassOptions} from './AmbientOcclusion.ts';
 import type {CanvasTarget} from './CanvasTarget.ts';
 import {writeColor, type ColorMode} from './colorMode.ts';
-import type {Framebuffer} from './Framebuffer.ts';
+import type {Framebuffer, PictureFramebuffer} from './Framebuffer.ts';
 import type {Frame} from './Frame.ts';
 import {writeDirection, type ShadowMap} from './ShadowMap.ts';
 import {UNIFORM_BYTE_STRIDE, alignUp, defineStruct} from './struct.ts';
 import type {Viewport} from './Viewport.ts';
 
 type PassOptions = {
-  readonly target: CanvasTarget;
+  /** A canvas, or a framebuffer that has only one texture, whose format is `rgba16float` */
+  readonly target: CanvasTarget | PictureFramebuffer;
   readonly camera: Camera;
   readonly light: DirectionalLight;
   /** Blocks the light with what was drawn to this by `frame.beginShadowPass()`. Nothing has a shadow by default. */
@@ -154,7 +155,7 @@ const writeShadowPassUniforms = (out: Float32Array, target: ShadowMap): void => 
 type PassFormat = {
   /** `shadow` and `depth` have no colors. The depth of `depth` is reversed. */
   readonly kind: 'screen' | 'shadow' | 'depth' | 'framebuffer';
-  /** `null` unless it is a screen */
+  /** `null` unless it is a screen, which may also be a framebuffer that keeps a picture */
   readonly color: GPUTextureFormat | null;
   readonly depth: GPUTextureFormat;
   readonly samples: number;
@@ -163,7 +164,7 @@ type PassFormat = {
 
 type PassParts = {
   readonly format: PassFormat;
-  /** What a pass of this kind draws to */
+  /** What the pass draws to, unless it is a canvas */
   readonly framebuffer?: Framebuffer;
   /** Called once after the last drawing */
   readonly onEnd?: () => void;
@@ -191,7 +192,7 @@ class Pass {
     this.encoder = encoder;
     this.format = format;
     this.framebuffer = framebuffer ?? null;
-    this.formatKey = `${format.kind}|${framebuffer?.texturesKey ?? format.color}|${format.samples}|${format.colorMode}`;
+    this.formatKey = `${format.kind}|${format.color ?? framebuffer?.texturesKey}|${format.samples}|${format.colorMode}`;
     this.onEnd = onEnd ?? null;
     this._isEnded = false;
   }

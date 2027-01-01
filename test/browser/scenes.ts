@@ -1,13 +1,13 @@
 // Runs in Chrome by `bun run check:browser`. Draws each scene, and sends the colors of its pixels to the script.
 import {Matrix4, Vector2, Vector3, Vector4} from 'mathue';
 import {
-  BoxFactory, Color, ComputeShader, DirectionalLight, GltfLoader, Gpu, PerspectiveCamera, ShaderRenderer, StandardRenderer, Transform,
-  type Camera, type CanvasTarget, type ColorMode, type ModelInstance, type Pass, type PassOptions,
+  BoxFactory, Color, ComputeShader, DirectionalLight, GltfLoader, Gpu, PerspectiveCamera, ScreenShader, ShaderRenderer, StandardRenderer, Transform,
+  type Camera, type CanvasTarget, type ColorMode, type ModelInstance, type Pass, type PassOptions, type Viewport,
 } from '../../src/index.ts';
 import {AssetPack, type AssetImage, type AssetMaterial, type AssetSampler} from '../../src/asset/AssetPack.ts';
 import {toFloatBuffer, toIndices} from '../../src/asset/buffers.ts';
 import {PlaneRenderer} from './PlaneRenderer.ts';
-import {GHOST, LIGHTS, MARKS, MOVE, Mark, READ, RECORD, Scene, STRIPED, TINTED, VIEW_DIRECTION} from './customShaders.ts';
+import {COMPARE, GHOST, HALVES, LIGHTS, MARKS, MOVE, Mark, PLACE, Picture, READ, RECORD, SHOW, Scene, STRIPED, TINTED, VIEW_DIRECTION} from './customShaders.ts';
 
 type Point = readonly [x: number, y: number];
 type Check = {readonly name: string; readonly actual: unknown; readonly expected: unknown};
@@ -440,6 +440,8 @@ const checkShader = async (gpu: Gpu, standard: StandardRenderer): Promise<void> 
   await checkCompute(gpu, draw);
   await checkCopies(gpu, standard);
   await checkFramebuffer(gpu, standard);
+  await checkPicture(gpu, standard);
+  await checkScreenShader(gpu);
 };
 
 const checkShaderUniforms = async (gpu: Gpu, standard: StandardRenderer, draw: Draw, box: ModelInstance): Promise<void> => {
@@ -609,6 +611,98 @@ const checkFramebuffer = async (gpu: Gpu, standard: StandardRenderer): Promise<v
     });
     scene.dispose();
   }
+};
+
+/** Must be called in the same task as `frame.submit()` */
+const readPixels = (target: CanvasTarget): Uint8ClampedArray => {
+  return copyPicture(target).getImageData(0, 0, target.canvas.width, target.canvas.height).data;
+};
+
+/** How many numbers of two pictures differ, except by rounding */
+const countDifferences = (a: Uint8ClampedArray, b: Uint8ClampedArray, isCounted: (i: number) => boolean = () => true): number => {
+  return a.filter((value, i) => Math.abs(value - b[i]) > 1 && isCounted(i)).length;
+};
+
+/** Models drawn to a framebuffer, and then shown on the screen */
+const checkPicture = async (gpu: Gpu, standard: StandardRenderer): Promise<void> => {
+  const show = await ScreenShader.create(gpu, SHOW);
+  const solid = BoxFactory.create({size: Vector3.one(), color: hex('#14b8a6')}).instantiate();
+  solid.transform.rotation.setAxisAndAngle(new Vector3(0, 0, 1), 0.3);
+  const glass = createSquare({alphaMode: 'blend', baseColor: hex('#ef444480')}).instantiate();
+  glass.transform.position.set(0.4, 0.2, 1);
+  const pictures: {direct: Uint8ClampedArray; shown: Uint8ClampedArray}[] = [];
+  for (const samples of [1, 4] as const) {
+    const direct = createTarget(gpu, samples);
+    const shown = createTarget(gpu, samples);
+    const picture = gpu.createFramebuffer({size: shown, textures: Picture, samples});
+    const draw = (target: PassOptions['target'], clear: Color, viewport?: Viewport): void => {
+      const pass = frame.beginPass({target, camera: front, light: sun, clear, viewport});
+      standard.draw(pass, [solid, glass]);
+      pass.end();
+    };
+    const corner = {x: 0, y: 0, width: 0.4, height: 0.4};
+    let frame = gpu.beginFrame();
+    draw(direct, hex('#336699'));
+    draw(direct, hex('#994433'), corner);
+    draw(picture, hex('#336699'));
+    draw(picture, hex('#994433'), corner);
+    frame.runScreen(show, {target: shown, uniforms: {strength: 1}, textures: {picture}});
+    frame.submit();
+    pictures.push({direct: readPixels(direct), shown: readPixels(shown)});
+
+    frame = gpu.beginFrame();
+    const bright = new DirectionalLight({direction: forward, color: WHITE, intensity: 4});
+    const wall = BoxFactory.create({size: new Vector3(20, 20, 1), color: WHITE}).instantiate();
+    const light = frame.beginPass({target: picture, camera: front, light: bright, ambient: BLACK});
+    standard.draw(light, [wall]);
+    light.end();
+    frame.runScreen(show, {target: shown, uniforms: {strength: hex('#808080').r / 4}, textures: {picture}});
+    const over = frame.beginPass({target: shown, camera: front, light: sun, ambient: BLACK});
+    standard.draw(over, [solid]);
+    over.end();
+    frame.submit();
+    checks.push({
+      name: `a framebuffer keeps light brighter than 1, and a pass is drawn over a screen shader (samples ${samples})`,
+      actual: readColors(shown, [[0.05, 0.05], [0.5, 0.5]]), expected: ['#808080', '#14b8a6'],
+    });
+  }
+
+  // Some GPUs calculate the average of MSAA of a canvas in sRGB, and that of a framebuffer is always linear.
+  // So the edges, which are where MSAA changes the picture, may differ a little.
+  const [plain, smooth] = pictures;
+  const isInside = (i: number): boolean => plain.direct[i] === smooth.direct[i];
+  checks.push({
+    name: 'a picture in a framebuffer is the same as on the screen',
+    actual: [countDifferences(plain.direct, plain.shown), countDifferences(smooth.direct, smooth.shown, isInside)], expected: [0, 0],
+  }, {
+    name: 'MSAA smooths the edges in a framebuffer',
+    actual: countDifferences(plain.shown, smooth.shown) > 1000, expected: true,
+  });
+};
+
+const checkScreenShader = async (gpu: Gpu): Promise<void> => {
+  const [halves, compare, place] = await Promise.all([ScreenShader.create(gpu, HALVES), ScreenShader.create(gpu, COMPARE), ScreenShader.create(gpu, PLACE)]);
+  const target = createTarget(gpu, 1);
+  const picture = gpu.createFramebuffer({size: {width: 2, height: 1}, textures: Picture});
+  let frame = gpu.beginFrame();
+  frame.runScreen(halves, {target: picture});
+  frame.runScreen(compare, {target, textures: {picture}});
+  frame.submit();
+  const [left, right, blended, edge] = readColors(target, [[0.45, 0.25], [0.55, 0.25], [0.5, 0.75], [0.1, 0.75]]);
+  checks.push({
+    name: `gs_read_ keeps pixels and gs_sample_ blends them (${blended})`,
+    // half of the light is #bc in sRGB, and the center of the pixel may be a little beside the middle
+    actual: [left, right, Math.abs(toLevel(blended) - 0xbc) <= 2, edge], expected: ['#000000', '#ffffff', true, '#000000'],
+  });
+
+  frame = gpu.beginFrame();
+  frame.runScreen(place, {target});
+  frame.submit();
+  const colors = readColors(target, [[0.25, 0.75], [0.75, 0.25]]).map(Color.fromHex);
+  const actual = colors.flatMap(({r, g, b}) => [r, g, b]).map((value) => Math.round(value * 20) / 20);
+  checks.push({name: 'a screen shader knows the place of each pixel', actual, expected: [0.25, 0.75, 0, 0.75, 0.25, 0]});
+  const message = await ScreenShader.create(gpu, {fragment: 'fn shade(pixel: gs_Pixel) -> gs_Output {\n  return nothing;\n}'}).then(() => 'no error', String);
+  checks.push({name: `a mistake in a screen shader throws (${message})`, actual: message.includes('the fragment code, line 2:'), expected: true});
 };
 
 /** One copy must look the same as the instance, whatever was drawn before it */
