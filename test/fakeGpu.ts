@@ -1,0 +1,90 @@
+import {Gpu, type GpuOptions} from '../src/index.ts';
+
+type Call = {readonly name: string; readonly args: readonly any[]};
+
+const define = (target: object, name: string, value: unknown): void => {
+  Object.defineProperty(target, name, {value, configurable: true, writable: true});
+};
+
+// constants and objects that exist only in a browser
+define(globalThis, 'GPUBufferUsage', {INDEX: 16, VERTEX: 32, UNIFORM: 64, STORAGE: 128, COPY_DST: 8});
+define(globalThis, 'GPUTextureUsage', {RENDER_ATTACHMENT: 16});
+define(globalThis, 'GPUShaderStage', {VERTEX: 1, FRAGMENT: 2});
+define(globalThis, 'devicePixelRatio', 1);
+define(globalThis.navigator, 'gpu', {getPreferredCanvasFormat: () => 'bgra8unorm'});
+
+/** Records the calls to WebGPU, without drawing anything */
+const createFakeGpu = (options: GpuOptions = {}) => {
+  const calls: Call[] = [];
+  let lose: (info: GPUDeviceLostInfo) => void = () => {};
+
+  const record = (name: string, result: (...args: any[]) => unknown = () => undefined) => (...args: any[]) => {
+    calls.push({name, args});
+    return result(...args);
+  };
+  const createTexture = ({size}: any) => ({
+    ...size,
+    createView: (descriptor: unknown) => ({descriptor}),
+    destroy: record('texture.destroy'),
+  });
+  const passEncoder = Object.fromEntries([
+    'setViewport', 'setScissorRect', 'setBindGroup', 'setPipeline', 'setVertexBuffer', 'setIndexBuffer',
+    'draw', 'drawIndexed', 'end',
+  ].map((name) => [name, record(name)]));
+  const device = {
+    limits: {maxTextureDimension2D: 8192},
+    lost: new Promise<GPUDeviceLostInfo>((resolve) => {
+      lose = resolve;
+    }),
+    queue: {
+      submit: record('submit'),
+      // copied, because the source is reused
+      writeBuffer: (buffer: unknown, offset: number, data: Float32Array, start: number, length: number) => {
+        calls.push({name: 'writeBuffer', args: [buffer, offset, data.slice(start, start + length)]});
+      },
+    },
+    createBuffer: record('createBuffer', (descriptor) => ({
+      descriptor,
+      getMappedRange: () => new ArrayBuffer(descriptor.size),
+      unmap: () => {},
+      destroy: record('buffer.destroy'),
+    })),
+    createTexture: record('createTexture', createTexture),
+    createBindGroupLayout: record('createBindGroupLayout', () => ({})),
+    createBindGroup: record('createBindGroup', (descriptor) => ({descriptor})),
+    createPipelineLayout: record('createPipelineLayout', () => ({})),
+    createShaderModule: record('createShaderModule', () => ({})),
+    createRenderPipeline: record('createRenderPipeline', (descriptor) => ({descriptor})),
+    createCommandEncoder: record('createCommandEncoder', () => ({
+      beginRenderPass: record('beginRenderPass', () => passEncoder),
+      finish: () => ({}),
+    })),
+    destroy: record('device.destroy'),
+  };
+  const canvas = {
+    width: 300,
+    height: 150,
+    clientWidth: 400,
+    clientHeight: 200,
+    style: {},
+    getContext: () => ({
+      configure: record('configure'),
+      unconfigure: record('unconfigure'),
+      getCurrentTexture: () => createTexture({size: {}}),
+    }),
+  };
+
+  const gpu = Gpu.create(device as unknown as GPUDevice, options);
+  return {
+    gpu,
+    canvas: canvas as unknown as HTMLCanvasElement,
+    calls,
+    callsOf: (name: string) => calls.filter((call) => call.name === name).map(({args}) => args),
+    loseDevice: async (reason: GPUDeviceLostReason): Promise<void> => {
+      lose({reason, message: 'test'} as GPUDeviceLostInfo);
+      await Promise.resolve();
+    },
+  };
+};
+
+export {createFakeGpu};

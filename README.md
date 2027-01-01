@@ -18,4 +18,5 @@ Requires [Bun](https://bun.sh).
 ```bash
 bun install
 bun run check # typecheck, test and build
+bun run example # show a box in the browser
 ```
