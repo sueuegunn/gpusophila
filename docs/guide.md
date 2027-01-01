@@ -55,6 +55,8 @@ More are in [demo/scenes](../demo/scenes), one file for each feature.
 | `Gpu` | `await Gpu.request()` or `Gpu.create(device)` | `gpu.dispose()` frees everything below too |
 | `CanvasTarget` | `gpu.createCanvasTarget(canvas)` | `target.dispose()` |
 | `ShadowMap` | `gpu.createShadowMap({size})` | `shadowMap.dispose()` |
+| `AmbientOcclusion` | `gpu.createAmbientOcclusion(screen)` | `occlusion.dispose()` |
+| `Framebuffer` | `gpu.createFramebuffer({size, textures})` | `framebuffer.dispose()` |
 | `StandardRenderer` | `new StandardRenderer(gpu)` | `standard.dispose()` |
 | `ShaderRenderer` | `await ShaderRenderer.create(gpu, {...})` | `renderer.dispose()` |
 | `StorageBuffer` | `gpu.createStorageBuffer({fields, count})` | `buffer.dispose()` |
@@ -89,6 +91,7 @@ frame.submit();
 | `camera` | One for each pass. Its aspect ratio follows the viewport. | Required |
 | `light` | The sun. `intensity: 0` turns it off, which makes things dark. | Required |
 | `shadow` | See [Shadows](#shadows) | None |
+| `occlusion` | See [Ambient occlusion](#ambient-occlusion) | None |
 | `ambient` | Light that reaches every face equally | Weak white |
 | `clear` | Fills the viewport before drawing. Without it, the pass is drawn over the previous ones, or over black if it is the first of the frame. | None |
 | `viewport` | `{x, y, width, height}` in ratios from 0 to 1, from the top left | Whole target |
@@ -129,6 +132,32 @@ pass.end();
 - Shadows block only the light of the sun. `ambient` remains.
 - `MASK` casts the shadow of what remains. `BLEND` casts no shadow, but receives them.
 - Every renderer shares the shadow map, so things cast shadows on each other even if different renderers draw them.
+
+## Ambient occlusion
+
+Darkens the ambient light in corners and where things touch. Draw the depth seen from the camera first, and give the result to the pass.
+
+```ts
+const occlusion = gpu.createAmbientOcclusion(screen); // once. It follows the size of the canvas.
+
+const depthPass = frame.beginDepthPass({target: occlusion, camera, radius: 0.5});
+standard.draw(depthPass, things);
+depthPass.end();
+
+const pass = frame.beginPass({target: screen, camera, light, occlusion, clear});
+standard.draw(pass, things);
+pass.end();
+```
+
+- `radius` is how far things darken each other, in the world. Begin with about the size of the corners that should be dark. `strength` is 1 by default.
+- **Draw the same solid things in both passes, with the same renderers and uniforms.** What is missing from the depth pass gets the darkness of what is behind it, and nothing reports it.
+- Use the same camera in both, and do not move it in between. A different camera throws an error.
+- It darkens only `ambient`, so it is hard to see if `ambient` is weak. The light of the sun does not change.
+- It works with every renderer, as long as your shader gets its light from `gs_getLight()`, `gs_getAmbient()` or `gs_createOutput()`. `BLEND` is not darkened.
+- It can not be used with a `viewport`.
+- It costs drawing the things once more, and work for each pixel of the canvas.
+
+See [demo/scenes/occlusion.ts](../demo/scenes/occlusion.ts).
 
 ## glTF
 
@@ -211,7 +240,9 @@ These are all the names that you may use. They keep their meaning in later versi
 |---|---|
 | `gs_uniforms.name` | Your uniforms |
 | `gs_Vertex` | `position` and `normal` in the world, `uv`, `modelPosition`, which is the position in the model after its skin, and `copyIndex`, which is a `u32` from `drawCopies()` and 0 in `draw()` |
-| `gs_Surface` | `position` and `normal` in the world, `uv`, `color`, which is the color of the material with its texture, and `copyIndex` |
+| `gs_Surface` | `position` and `normal` in the world, `uv`, `color`, which is the color of the material with its texture, and `copyIndex`. Also its place on the target: `depth` from 0 at near to 1 at far, `screenUv` from 0 to 1 from the top left, and `pixel`, which is a `vec2u` |
+| `gs_read_name(uv)`, `gs_Texels_name` | Reads your [framebuffer](#framebuffers), and the type of what it returns |
+| `gs_Texels` | What `write()` returns |
 | `name[index]`, `gs_Item_name` | Your storage buffer, and the type of its items |
 | `gs_Output` | `color`, with its alpha |
 | `gs_createOutput(surface)` | What `StandardRenderer` would draw. Change only what you need. |
@@ -222,6 +253,75 @@ These are all the names that you may use. They keep their meaning in later versi
 `create()` throws at mistakes in WGSL, with the line in your code. It also throws at what would break in later versions: `@group` and `@binding`, `override`, `gs_Output(...)` instead of `gs_createOutput(surface)`, and your own names that begin with `gs_`.
 
 See [demo/scenes/water.ts](../demo/scenes/water.ts) and [demo/scenes/grass.ts](../demo/scenes/grass.ts).
+
+## Framebuffers
+
+A `Framebuffer` is a set of textures that your shaders write and later passes read. What the numbers mean is up to you.
+
+```ts
+// one declaration for the framebuffer and every shader that uses it
+const Scene = {depth: 'r32float', priority: 'r8unorm'} as const;
+const scene = gpu.createFramebuffer({size: screen, textures: Scene}); // or size: {width, height}
+
+// writes: give it a target, and write() instead of shade()
+const record = await ShaderRenderer.create(gpu, {
+  uniforms: {priority: 'f32'},
+  target: Scene,
+  fragment: `
+    fn write(surface: gs_Surface) -> gs_Texels {
+      var texels: gs_Texels;
+      texels.depth = surface.depth;
+      texels.priority = gs_uniforms.priority / 255.0;
+      return texels;
+    }`,
+});
+
+// reads
+const ghost = await ShaderRenderer.create(gpu, {
+  uniforms: {priority: 'f32'},
+  textures: {scene: Scene},
+  fragment: `
+    fn shade(surface: gs_Surface) -> gs_Output {
+      let front = gs_read_scene(surface.screenUv);
+      let isHidden = front.depth < surface.depth;
+      if (isHidden && (gs_uniforms.priority <= round(front.priority * 255.0) || (surface.pixel.x + surface.pixel.y) % 2u == 0u)) {
+        discard;
+      }
+      return gs_createOutput(surface);
+    }`,
+});
+
+// in each frame
+const scenePass = frame.beginFramebufferPass({target: scene, camera, clear: {depth: 1, priority: 0}});
+record.draw(scenePass, [pillar], {uniforms: {priority: 100}});
+scenePass.end();
+
+const pass = frame.beginPass({target: screen, camera, light, clear});
+standard.draw(pass, [pillar]);
+pass.end();
+
+// The depth is reset in each pass, so only the shader decides what the pillar hides.
+const ghostPass = frame.beginPass({target: screen, camera, light});
+ghost.draw(ghostPass, [fox], {uniforms: {priority: 200}, textures: {scene}});
+ghostPass.end();
+```
+
+Here a fox behind the pillar is seen through it as a mesh of pixels, because its priority is higher. [demo/scenes/seeThrough.ts](../demo/scenes/seeThrough.ts) compares it with a box of a lower priority.
+
+| Format | Type in the shader and in `clear` |
+|---|---|
+| `r8unorm` (0 to 1, in 256 steps), `r16float`, `r32float` | `f32`, `number` |
+| `rg8unorm`, `rg16float`, `rg32float` | `vec2f`, `Vector2` |
+| `rgba8unorm`, `rgba16float`, `rgba32float` | `vec4f`, `Vector4` |
+
+- **Write everything that should hide others.** What was not written does not exist for the shaders that read, and nothing reports it.
+- **Round numbers of 8 bits before comparing them**, as above. 100 / 255 does not come back as exactly the same number, so equal numbers may differ.
+- `clear` needs a value for every texture. Without `clear`, the pass draws over the previous picture, which is gone when the size changes.
+- Only the nearest thing of each pixel remains, as on the screen. `BLEND` is not drawn.
+- `gs_read_name(uv)` returns the pixel at that place without blending it with its neighbors.
+- A framebuffer can not be read while a pass draws to it. To use the previous picture, keep two and swap them.
+- With `size: screen`, it follows the size of the canvas. The pass always covers the whole framebuffer, so if the pass that reads has a `viewport`, `screenUv` is still that of the whole canvas.
+- Textures have one sample for each pixel, so the edges of what depends on them are not smoothed by MSAA.
 
 ## Compute shaders and storage buffers
 
