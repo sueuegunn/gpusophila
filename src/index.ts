@@ -5,6 +5,7 @@ import {Transform} from './asset/Transform.ts';
 import type {Camera} from './camera/Camera.ts';
 import {PerspectiveCamera, type CameraRoll, type PerspectiveCameraOptions} from './camera/PerspectiveCamera.ts';
 import {Color} from './Color.ts';
+import type {AmbientOcclusion, DepthPassOptions} from './gpu/AmbientOcclusion.ts';
 import type {CanvasTarget, CanvasTargetOptions} from './gpu/CanvasTarget.ts';
 import type {ColorMode} from './gpu/colorMode.ts';
 import type {Frame} from './gpu/Frame.ts';
@@ -39,7 +40,7 @@ export {
 };
 
 // created by methods, so only their types are public
-export type {AssetPack, CanvasTarget, Frame, Framebuffer, ModelInstance, Pass, ShadowMap, StorageBuffer};
+export type {AmbientOcclusion, AssetPack, CanvasTarget, Frame, Framebuffer, ModelInstance, Pass, ShadowMap, StorageBuffer};
 
 export type {
   BoxOptions,
@@ -51,6 +52,7 @@ export type {
   ColorMode,
   ComputeOptions,
   ComputeShaderOptions,
+  DepthPassOptions,
   DirectionalLightOptions,
   FramebufferFormat,
   FramebufferOptions,

@@ -40,7 +40,7 @@ struct gs_Output {
 }
 
 fn gs_getAmbient() -> vec3f {
-  return gs_internal_pass.ambient.rgb;
+  return gs_internal_getAmbient();
 }
 
 fn gs_getSunlight(surface: gs_Surface) -> vec3f {
@@ -74,6 +74,8 @@ ${InstanceStruct.wgsl}
 override gs_internal_IS_OPAQUE: bool = true;
 override gs_internal_IS_MASK: bool = false;
 override gs_internal_HAS_COPIES: bool = false;
+// whether the depth is 1 at near
+override gs_internal_IS_REVERSED: bool = false;
 
 fn gs_internal_getInstance(instanceIndex: u32) -> gs_internal_Instance {
   return gs_internal_instances[select(instanceIndex, instanceIndex >> ${COPY_BITS}u, gs_internal_HAS_COPIES)];
@@ -159,7 +161,7 @@ fn gs_internal_getSurface(input: gs_internal_VertexOutput, isFront: bool) -> gs_
   surface.color = gs_internal_getInstance(input.instanceIndex).baseColor * textureSample(gs_internal_baseColorTexture, gs_internal_baseColorSampler, input.uv);
 
   // in a fragment shader, the position is in pixels and its z is the depth
-  surface.depth = input.position.z;
+  surface.depth = select(input.position.z, 1.0 - input.position.z, gs_internal_IS_REVERSED);
   surface.screenUv = input.position.xy / gs_internal_pass.targetSize;
   surface.pixel = vec2u(input.position.xy);
   return surface;
@@ -173,6 +175,10 @@ fn gs_internal_isCut(input: gs_internal_VertexOutput, alpha: f32) -> bool {
 const createFragmentWgsl = (hasHook: boolean): string => /* wgsl */`
 // Discards what a mask cuts out
 fn gs_internal_getColor(input: gs_internal_VertexOutput, isFront: bool) -> vec4f {
+  // the occlusion is that of the solid surface behind what is transparent
+  if (gs_internal_IS_OPAQUE || gs_internal_IS_MASK) {
+    gs_internal_openness = gs_internal_readOcclusion(vec2u(input.position.xy));
+  }
   let output = ${hasHook ? 'shade' : 'gs_createOutput'}(gs_internal_getSurface(input, isFront));
   if (gs_internal_isCut(input, output.color.a)) {
     discard;

@@ -1,10 +1,12 @@
 import type {AssetPack} from '../asset/AssetPack.ts';
 import {fail, warn} from '../log.ts';
+import {AmbientOcclusion} from './AmbientOcclusion.ts';
 import {CanvasTarget, type CanvasTargetOptions} from './CanvasTarget.ts';
 import {Frame} from './Frame.ts';
 import {FrameData} from './FrameData.ts';
 import {Framebuffer, type FramebufferOptions, type FramebufferTextures} from './Framebuffer.ts';
 import {GpuResources} from './GpuResources.ts';
+import {OcclusionPipelines} from './OcclusionPipelines.ts';
 import {RegionClearer} from './RegionClearer.ts';
 import {ShadowMap, type ShadowMapOptions} from './ShadowMap.ts';
 import {StorageBuffer, type StorageBufferOptions, type StorageFields} from './StorageBuffer.ts';
@@ -19,7 +21,7 @@ type GpuRequestOptions = GpuOptions & {
 };
 
 /** What is freed together with the Gpu */
-type Owned = CanvasTarget | Framebuffer | ShadowMap | StorageBuffer;
+type Owned = AmbientOcclusion | CanvasTarget | Framebuffer | ShadowMap | StorageBuffer;
 
 /** Everything that belongs to one GPUDevice. Each Gpu is independent and shares nothing with others. */
 class Gpu {
@@ -31,6 +33,7 @@ class Gpu {
   /** @internal */
   readonly regionClearer: RegionClearer;
 
+  private _occlusionPipelines: OcclusionPipelines | null;
   private readonly ownsDevice: boolean;
   private readonly owned: Set<Owned>;
   private frame: Frame | null;
@@ -41,6 +44,7 @@ class Gpu {
     this.device = device;
     this.ownsDevice = ownsDevice;
     this.owned = new Set();
+    this._occlusionPipelines = null;
     this.frame = null;
     this._isLost = false;
     this._isDisposed = false;
@@ -103,6 +107,12 @@ class Gpu {
     this.resources.textures.maxAnisotropy = value;
   }
 
+  /** @internal Created only if it is used, because it compiles shaders */
+  get occlusionPipelines(): OcclusionPipelines {
+    this._occlusionPipelines ??= new OcclusionPipelines(this.device);
+    return this._occlusionPipelines;
+  }
+
   /** @internal */
   get hasFrame(): boolean {
     return this.frame !== null;
@@ -121,6 +131,14 @@ class Gpu {
     const target = new ShadowMap(this, options);
     this.owned.add(target);
     return target;
+  }
+
+  /** Creates a target of `frame.beginDepthPass()`, which always has the same size as the canvas */
+  createAmbientOcclusion(screen: CanvasTarget): AmbientOcclusion {
+    this.assertUsable('createAmbientOcclusion()');
+    const occlusion = new AmbientOcclusion(this, screen);
+    this.owned.add(occlusion);
+    return occlusion;
   }
 
   /** Creates textures that `frame.beginFramebufferPass()` draws to, and that shaders read */

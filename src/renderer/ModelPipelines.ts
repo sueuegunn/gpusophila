@@ -67,7 +67,7 @@ const getVariant = (alphaMode: ShaderAlphaMode, doubleSided: boolean, isMirrored
 
 const createFragment = (
   module: GPUShaderModule,
-  {color, colorMode}: PassFormat,
+  {kind, color, colorMode}: PassFormat,
   target: FramebufferTextures | undefined,
   alphaMode: ShaderAlphaMode,
   hasCopies: boolean,
@@ -76,12 +76,13 @@ const createFragment = (
     gs_internal_IS_OPAQUE: alphaMode === 'opaque' ? 1 : 0,
     gs_internal_IS_MASK: alphaMode === 'mask' ? 1 : 0,
     gs_internal_HAS_COPIES: hasCopies ? 1 : 0,
+    gs_internal_IS_REVERSED: kind === 'depth' ? 1 : 0,
   };
   if (target) {
     return {module, entryPoint: 'gs_internal_writeMain', constants, targets: Object.values(target).map((format) => ({format}))};
   }
   if (!color) {
-    // the depth of a shadow is written without a fragment shader, unless it cuts something out
+    // only depth is written without a fragment shader, unless it cuts something out
     return alphaMode === 'mask' ? {module, entryPoint: 'gs_internal_shadowFragmentMain', constants, targets: []} : undefined;
   }
   return {
@@ -151,7 +152,7 @@ class ModelPipelines {
         frontFace: isMirrored ? 'cw' : 'ccw',
       },
       // what is behind a transparent surface must not be hidden by it
-      depthStencil: {format: pass.format.depth, depthWriteEnabled: !isTransparent(alphaMode), depthCompare: 'less'},
+      depthStencil: {format: pass.format.depth, depthWriteEnabled: !isTransparent(alphaMode), depthCompare: pass.format.kind === 'depth' ? 'greater' : 'less'},
       multisample: {count: pass.format.samples},
     });
   }

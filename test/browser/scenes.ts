@@ -695,6 +695,85 @@ const checkFox = async (gpu: Gpu, standard: StandardRenderer): Promise<void> => 
   });
 };
 
+/** Where a place of the world is on a target of 300x200 */
+const toPoint = (camera: Camera, x: number, y: number, z: number): Point => {
+  const matrix = Matrix4.identity();
+  camera.writeViewProjection(1.5, matrix);
+  const {elements: e} = matrix;
+  const [cx, cy, , cw] = [0, 1, 2, 3].map((row) => e[row] * x + e[row + 4] * y + e[row + 8] * z + e[row + 12]);
+  return [(cx / cw + 1) / 2, (1 - cy / cw) / 2];
+};
+
+const toLevel = (color: string): number => parseInt(color.slice(1, 3), 16);
+
+/** Draws with occlusion and returns the colors at the points */
+const createOcclusionReader = (gpu: Gpu, standard: StandardRenderer) => {
+  return (camera: Camera, things: ModelInstance[], points: readonly Point[], options: Partial<PassOptions> & {strength?: number; draw?: DrawScene} = {}): string[] => {
+    const target = createTarget(gpu, 4);
+    const occlusion = gpu.createAmbientOcclusion(target);
+    const frame = gpu.beginFrame();
+    const depthPass = frame.beginDepthPass({target: occlusion, camera, radius: 1, strength: options.strength});
+    standard.draw(depthPass, things);
+    depthPass.end();
+    const pass = frame.beginPass({target, camera, light: noSun, ambient: WHITE, clear: WHITE, occlusion, ...options});
+    (options.draw ?? ((next: Pass) => standard.draw(next, things)))(pass);
+    pass.end();
+    frame.submit();
+    const colors = readColors(target, points);
+    occlusion.dispose();
+    return colors;
+  };
+};
+
+const checkOpenGround = (read: ReturnType<typeof createOcclusionReader>, ground: ModelInstance): void => {
+  const grid = Array.from({length: 2400}, (_, i): Point => [(i % 60 + 0.5) / 60, (Math.floor(i / 60) + 0.5) / 40]);
+  const flat: Camera = {
+    writeViewProjection: (aspect, out) => {
+      out.orthographic(-4 * aspect, 4 * aspect, -4, 4, -100, 100, {depthZeroToOne: true}).multiply(Matrix4.identity().lookAt(new Vector3(3, 2, 4), Vector3.zero(), new Vector3(0, 1, 0)));
+    },
+  };
+  const cameras = {above: cameraAt(0.1, 8, 1), low: cameraAt(8, 1, 3), far: cameraAt(60, 30, 60), flat};
+  // what is open everywhere must stay as it is
+  const darkened = Object.values(cameras).map((camera) => read(camera, [ground], grid).filter((color) => color !== '#ffffff').length);
+  checks.push({name: 'nothing darkens a flat ground', actual: darkened, expected: [0, 0, 0, 0]});
+};
+
+const checkOcclusion = async (gpu: Gpu, standard: StandardRenderer): Promise<void> => {
+  const ground = BoxFactory.create({size: new Vector3(200, 1, 200), color: WHITE}).instantiate();
+  ground.transform.position.set(0, -0.5, 0);
+  const box = BoxFactory.create({size: new Vector3(2, 2, 2), color: WHITE}).instantiate();
+  box.transform.position.set(0, 1, 0);
+  const read = createOcclusionReader(gpu, standard);
+  checkOpenGround(read, ground);
+  const side = new PerspectiveCamera({
+    position: new Vector3(0, 6, 10), target: Vector3.zero(), up: new Vector3(0, 1, 0), verticalFov: Math.PI / 4, near: 0.1, far: 200,
+  });
+  const places = [1.1, 1.4, 2.2].map((z) => toPoint(side, 0, 0, z));
+  const levels = read(side, [ground, box], places).map(toLevel);
+  const strong = read(side, [ground, box], places, {strength: 2}).map(toLevel);
+  const off = read(side, [ground, box], places, {strength: 0}).map(toLevel);
+  checks.push({
+    name: `the ground is darker near a box (${levels}, strong: ${strong})`,
+    actual: [levels[0] < 230, levels[0] > 120, levels[0] < levels[1], levels[2], strong[0] < levels[0], off],
+    expected: [true, true, true, 255, true, [255, 255, 255]],
+  });
+
+  const shaded = await ShaderRenderer.create(gpu, LIGHTS);
+  const glass = await ShaderRenderer.create(gpu, {alphaMode: 'blend'});
+  const sunOnly = {light: new DirectionalLight({direction: new Vector3(0, -1, 0), color: WHITE}), ambient: BLACK};
+  const [near] = places;
+  checks.push({
+    name: 'occlusion darkens only the ambient light, of every renderer, and not what is transparent',
+    actual: [
+      read(side, [ground, box], [near], sunOnly),
+      // ambient light is red in this shader, which is 0 in blue as long as the functions add up
+      read(side, [ground, box], [near], {draw: (pass) => shaded.draw(pass, [ground, box])}).map((color) => toLevel(color) === levels[0] && color.endsWith('0000')),
+      read(side, [ground, box], [near], {draw: (pass) => glass.draw(pass, [ground, box])}),
+    ],
+    expected: [['#ffffff'], [true], ['#ffffff']],
+  });
+};
+
 const checkCanvasSize = (gpu: Gpu): void => {
   const target = createTarget(gpu, 4, false);
   const widths = [1, 2, 3].map(() => {
@@ -730,6 +809,7 @@ const main = async (): Promise<void> => {
   await checkShadow(gpu, standard);
   await checkShader(gpu, standard);
   await checkFox(gpu, standard);
+  await checkOcclusion(gpu, standard);
   checkCanvasSize(gpu);
   // errors of WebGPU arrive later
   await gpu.device.queue.onSubmittedWorkDone();

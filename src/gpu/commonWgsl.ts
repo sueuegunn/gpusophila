@@ -7,6 +7,21 @@ ${PassStruct.wgsl}
 @group(0) @binding(0) var<uniform> gs_internal_pass: gs_internal_Pass;
 @group(0) @binding(1) var gs_internal_shadowMap: texture_depth_2d;
 @group(0) @binding(2) var gs_internal_shadowSampler: sampler_comparison;
+@group(0) @binding(3) var gs_internal_occlusionMap: texture_2d<f32>;
+
+// How much of the ambient light reaches the pixel. A solid surface must set this with gs_internal_readOcclusion().
+var<private> gs_internal_openness: f32 = 1.0;
+
+fn gs_internal_readOcclusion(pixel: vec2u) -> f32 {
+  if (gs_internal_pass.hasOcclusion == 0.0) {
+    return 1.0;
+  }
+  return textureLoad(gs_internal_occlusionMap, pixel, 0).r;
+}
+
+fn gs_internal_getAmbient() -> vec3f {
+  return gs_internal_pass.ambient.rgb * gs_internal_openness;
+}
 
 // How much of the sun reaches a point of the world, from 0 to 1
 fn gs_internal_getVisibility(position: vec3f, normal: vec3f) -> f32 {

@@ -2,12 +2,13 @@ import {Vector3} from 'mathue';
 import {Color} from '../Color.ts';
 import {DirectionalLight} from '../light/DirectionalLight.ts';
 import {fail} from '../log.ts';
+import {OCCLUSION_DEPTH_FORMAT, type AmbientOcclusion, type DepthPassOptions} from './AmbientOcclusion.ts';
 import {DEPTH_FORMAT, type CanvasTarget} from './CanvasTarget.ts';
 import {toAttachmentColor, type ColorMode} from './colorMode.ts';
 import type {Framebuffer, FramebufferPassOptions, FramebufferTextures} from './Framebuffer.ts';
 import type {Gpu} from './Gpu.ts';
 import {
-  Pass, PASS_BYTE_STRIDE, PassStruct, writePassUniforms, writeShadowPassUniforms, type PassOptions,
+  Pass, PASS_BYTE_STRIDE, PassStruct, writeDepthPassUniforms, writePassUniforms, writeShadowPassUniforms, type PassOptions,
 } from './Pass.ts';
 import {SHADOW_FORMAT, type ShadowMap, type ShadowPassOptions} from './ShadowMap.ts';
 import type {ComputeOptions, ComputeShader} from '../shader/ComputeShader.ts';
@@ -15,7 +16,7 @@ import type {UniformFields} from '../shader/fields.ts';
 import type {BufferDeclarations} from '../shader/ShaderInputs.ts';
 import {toPixelRect, type Viewport} from './Viewport.ts';
 
-type FrameTarget = CanvasTarget | ShadowMap | Framebuffer;
+type FrameTarget = AmbientOcclusion | CanvasTarget | ShadowMap | Framebuffer;
 
 const WHOLE: Viewport = {x: 0, y: 0, width: 1, height: 1};
 const BLACK: GPUColorDict = {r: 0, g: 0, b: 0, a: 1};
@@ -23,6 +24,8 @@ const BLACK: GPUColorDict = {r: 0, g: 0, b: 0, a: 1};
 const SHADOW_PASS_FORMAT = {kind: 'shadow', color: null, depth: SHADOW_FORMAT, samples: 1, colorMode: 'linear'} as const;
 
 const FRAMEBUFFER_PASS_FORMAT = {kind: 'framebuffer', color: null, depth: DEPTH_FORMAT, samples: 1, colorMode: 'linear'} as const;
+
+const DEPTH_PASS_FORMAT = {kind: 'depth', color: null, depth: OCCLUSION_DEPTH_FORMAT, samples: 1, colorMode: 'linear'} as const;
 
 const NO_LIGHT = new DirectionalLight({direction: new Vector3(0, -1, 0), color: Color.linear(0, 0, 0), intensity: 0});
 
@@ -55,10 +58,13 @@ class Frame {
   }
 
   beginPass(options: PassOptions): Pass {
-    const {target, clear, shadow = null, viewport = WHOLE, colorMode = 'linear'} = options;
+    const {target, clear, shadow = null, occlusion = null, viewport = WHOLE, colorMode = 'linear'} = options;
     this.assertCanBegin('beginPass()', target);
     if (shadow) {
       this.assertTarget('beginPass()', shadow);
+    }
+    if (occlusion) {
+      this.assertTarget('beginPass()', occlusion);
     }
     this.prepareTarget(target);
 
@@ -66,9 +72,13 @@ class Frame {
     const rect = toPixelRect(viewport, width, height);
     const aspect = Math.max(1, rect.width) / Math.max(1, rect.height);
     // checks the camera and the light even if nothing is drawn
-    writePassUniforms(uniforms, options, target.canvas, aspect, colorMode);
-
     const isWhole = rect.width === width && rect.height === height;
+    writePassUniforms(uniforms, options, target.canvas, aspect, colorMode, (viewProjection) => {
+      if (!this.gpu.isLost) {
+        occlusion?.assertFits(target, viewProjection, isWhole);
+      }
+    });
+
     const encoder = this.beginEncoder(target, colorMode, isWhole ? clear : undefined);
     this.pass = new Pass(this, encoder, {format: {
       kind: 'screen', color: target.getFormat(colorMode), depth: DEPTH_FORMAT, samples: target.frameSamples, colorMode,
@@ -76,7 +86,7 @@ class Frame {
     if (encoder) {
       encoder.setViewport(rect.x, rect.y, rect.width, rect.height, 0, 1);
       encoder.setScissorRect(rect.x, rect.y, rect.width, rect.height);
-      this.bindUniforms(encoder, shadow);
+      this.bindUniforms(encoder, shadow, occlusion);
     }
     if (clear && !isWhole) {
       // loadOp can only clear the whole target
@@ -110,6 +120,27 @@ class Frame {
       this.bindUniforms(encoder, null);
     }
     this.pass = new Pass(this, encoder, {format: SHADOW_PASS_FORMAT});
+    return this.pass;
+  }
+
+  /**
+   * Draws the depth seen from the camera, for the `occlusion` of a later pass. \
+   * Draw the same solid things as in that pass. `pass.end()` calculates the result.
+   */
+  beginDepthPass(options: DepthPassOptions): Pass {
+    const {target} = options;
+    this.assertCanBegin('beginDepthPass()', target);
+    this.assertTarget('beginDepthPass()', target.screen);
+    this.prepareTarget(target.screen);
+    writeDepthPassUniforms(uniforms, options, target.screen.canvas);
+    const eye = uniforms.slice(PassStruct.offsets.eye, PassStruct.offsets.eye + 4);
+
+    const commands = this.gpu.isLost ? null : this.encoder;
+    const encoder = commands && commands.beginRenderPass(target.createAttachments());
+    if (encoder) {
+      this.bindUniforms(encoder, null);
+    }
+    this.pass = new Pass(this, encoder, {format: DEPTH_PASS_FORMAT, onEnd: () => commands && target.calculate(commands, eye)});
     return this.pass;
   }
 
@@ -214,11 +245,11 @@ class Frame {
     });
   }
 
-  private bindUniforms(encoder: GPURenderPassEncoder, shadow: ShadowMap | null): void {
+  private bindUniforms(encoder: GPURenderPassEncoder, shadow: ShadowMap | null, occlusion: AmbientOcclusion | null = null): void {
     const {passes, passBindGroups} = this.gpu.frameData;
     const byteOffset = passes.allocate() * PASS_BYTE_STRIDE;
     passes.data.set(uniforms, byteOffset / 4);
-    encoder.setBindGroup(0, passBindGroups.get(passes.chunkIndex, shadow), [byteOffset]);
+    encoder.setBindGroup(0, passBindGroups.get(passes.chunkIndex, shadow, occlusion), [byteOffset]);
   }
 
   submit(): void {

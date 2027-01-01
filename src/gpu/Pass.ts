@@ -3,6 +3,7 @@ import type {Camera} from '../camera/Camera.ts';
 import {Color} from '../Color.ts';
 import type {DirectionalLight} from '../light/DirectionalLight.ts';
 import {fail} from '../log.ts';
+import type {AmbientOcclusion, DepthPassOptions} from './AmbientOcclusion.ts';
 import type {CanvasTarget} from './CanvasTarget.ts';
 import {writeColor, type ColorMode} from './colorMode.ts';
 import type {Framebuffer} from './Framebuffer.ts';
@@ -22,6 +23,11 @@ type PassOptions = {
    * 1 gives the sharpest edges. 9 by default.
    */
   readonly shadowSamples?: 1 | 9 | 25;
+  /**
+   * Darkens the ambient light in corners, by what was drawn to this by `frame.beginDepthPass()`. \
+   * Nothing is darkened by default.
+   */
+  readonly occlusion?: AmbientOcclusion;
   /** Light that reaches every face equally. Weak white by default. */
   readonly ambient?: Color;
   /** Fills the viewport before drawing. Without this, the pass is drawn over what the frame has drawn. */
@@ -47,6 +53,8 @@ const PassStruct = defineStruct('gs_internal_Pass', {
   clearColor: 'vec4f',
   // pixels of what the pass draws to
   targetSize: 'vec2f',
+  // 1 or 0
+  hasOcclusion: 'f32',
   // pixels of each side, or 0 if there are no shadows
   shadowSize: 'f32',
   // in the world
@@ -101,12 +109,14 @@ const writePassUniforms = (
   {width, height}: Size,
   aspect: number,
   mode: ColorMode,
+  checkCamera?: (viewProjection: Matrix4) => void,
 ): void => {
   const {camera, light, ambient = DEFAULT_AMBIENT, clear = BLACK} = options;
   const {offsets} = PassStruct;
   camera.writeViewProjection(aspect, viewProjection);
   out.set(viewProjection.elements, offsets.viewProjection);
   writeEye(out, viewProjection);
+  checkCamera?.(viewProjection);
 
   writeDirection(direction, light);
   out.set(direction.elements, offsets.lightDirection);
@@ -115,7 +125,20 @@ const writePassUniforms = (
   writeColor(out, offsets.clearColor, clear, mode);
   out[offsets.targetSize] = width;
   out[offsets.targetSize + 1] = height;
+  out[offsets.hasOcclusion] = options.occlusion ? 1 : 0;
   writeShadow(out, options);
+};
+
+const writeDepthPassUniforms = (out: Float32Array, options: DepthPassOptions, {width, height}: Size): void => {
+  const {target, camera} = options;
+  const {offsets} = PassStruct;
+  out.fill(0);
+  camera.writeViewProjection(width / height, viewProjection);
+  target.look(viewProjection, options);
+  out.set(target.reversed.elements, offsets.viewProjection);
+  writeEye(out, viewProjection);
+  out[offsets.targetSize] = width;
+  out[offsets.targetSize + 1] = height;
 };
 
 const writeShadowPassUniforms = (out: Float32Array, target: ShadowMap): void => {
@@ -129,8 +152,8 @@ const writeShadowPassUniforms = (out: Float32Array, target: ShadowMap): void => 
 
 /** What a pipeline must agree with */
 type PassFormat = {
-  /** `shadow` has only depth */
-  readonly kind: 'screen' | 'shadow' | 'framebuffer';
+  /** `shadow` and `depth` have no colors. The depth of `depth` is reversed. */
+  readonly kind: 'screen' | 'shadow' | 'depth' | 'framebuffer';
   /** `null` unless it is a screen */
   readonly color: GPUTextureFormat | null;
   readonly depth: GPUTextureFormat;
@@ -142,6 +165,8 @@ type PassParts = {
   readonly format: PassFormat;
   /** What a pass of this kind draws to */
   readonly framebuffer?: Framebuffer;
+  /** Called once after the last drawing */
+  readonly onEnd?: () => void;
 };
 
 /** Drawings that share a target, a camera and a light */
@@ -157,15 +182,17 @@ class Pass {
   /** @internal Pipelines with the same key fit this pass */
   readonly formatKey: string;
 
+  private readonly onEnd: (() => void) | null;
   private _isEnded: boolean;
 
   /** @internal */
-  constructor(frame: Frame, encoder: GPURenderPassEncoder | null, {format, framebuffer}: PassParts) {
+  constructor(frame: Frame, encoder: GPURenderPassEncoder | null, {format, framebuffer, onEnd}: PassParts) {
     this.frame = frame;
     this.encoder = encoder;
     this.format = format;
     this.framebuffer = framebuffer ?? null;
     this.formatKey = `${format.kind}|${framebuffer?.texturesKey ?? format.color}|${format.samples}|${format.colorMode}`;
+    this.onEnd = onEnd ?? null;
     this._isEnded = false;
   }
 
@@ -187,9 +214,12 @@ class Pass {
       fail('pass.end(): the pass has already ended.');
     }
     this._isEnded = true;
-    this.encoder?.end();
+    if (this.encoder) {
+      this.encoder.end();
+      this.onEnd?.();
+    }
   }
 }
 
-export {Pass, PASS_BYTE_STRIDE, PassStruct, writePassUniforms, writeShadowPassUniforms};
+export {Pass, PASS_BYTE_STRIDE, PassStruct, writeDepthPassUniforms, writePassUniforms, writeShadowPassUniforms};
 export type {PassFormat, PassOptions};

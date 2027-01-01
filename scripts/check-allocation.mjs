@@ -38,14 +38,14 @@ const device = {
   limits: {
     maxTextureDimension2D: 8192, maxStorageBuffersPerShaderStage: 8, maxComputeWorkgroupsPerDimension: 65535,
     maxSampledTexturesPerShaderStage: 16, maxColorAttachments: 8, maxColorAttachmentBytesPerSample: 32,
-      maxStorageBufferBindingSize: 2 ** 27, maxBufferSize: 2 ** 28,
+    maxStorageBufferBindingSize: 2 ** 27, maxBufferSize: 2 ** 28,
   },
   lost: new Promise(() => {}),
   queue: nothing('submit', 'writeBuffer', 'writeTexture', 'copyExternalImageToTexture'),
   createShaderModule: () => ({getCompilationInfo: async () => ({messages: []})}),
   pushErrorScope() {},
   popErrorScope: async () => null,
-  createTexture: () => texture,
+  createTexture: ({size: {width, height}}) => ({...texture, width, height}),
   createBuffer: ({size}) => ({getMappedRange: () => new ArrayBuffer(size), unmap() {}, destroy() {}}),
   createCommandEncoder: () => ({beginRenderPass: () => passEncoder, finish: () => ({})}),
 };
@@ -78,6 +78,8 @@ const passOptions = {
   light: new DirectionalLight({direction: new Vector3(0, -1, 0), color: white}),
 };
 const shadowOptions = {target: gpu.createShadowMap(), light: passOptions.light, center: Vector3.zero(), radius: 10};
+const occlusion = gpu.createAmbientOcclusion(passOptions.target);
+const depthOptions = {target: occlusion, camera: passOptions.camera, radius: 1};
 const pack = BoxFactory.create({size: Vector3.one(), color: white});
 const instances = Array.from({length: INSTANCES}, (_, index) => {
   const instance = pack.instantiate();
@@ -120,13 +122,18 @@ const measurePass = (pass) => {
   return bytes;
 };
 
-/** Bytes allocated by the draws of the worse pass of one frame, without those of beginning and submitting it */
+const beginPasses = (frame) => [
+  () => frame.beginShadowPass(shadowOptions),
+  () => frame.beginDepthPass(depthOptions),
+  () => frame.beginPass({...passOptions, shadow: shadowOptions.target, occlusion}),
+];
+
+/** Bytes allocated by the draws of the worst pass of one frame, without those of beginning and submitting it */
 const measureFrame = () => {
   const frame = gpu.beginFrame();
-  const shadowBytes = measurePass(frame.beginShadowPass(shadowOptions));
-  const bytes = measurePass(frame.beginPass({...passOptions, shadow: shadowOptions.target}));
+  const bytes = beginPasses(frame).map((begin) => measurePass(begin()));
   frame.submit();
-  return shadowBytes < 0 || bytes < 0 ? -1 : Math.max(shadowBytes, bytes);
+  return Math.min(...bytes) < 0 ? -1 : Math.max(...bytes);
 };
 
 const warmUp = () => {
@@ -135,7 +142,7 @@ const warmUp = () => {
   first.submit();
   for (let i = 0; i < WARMUP_FRAMES; i++) {
     const frame = gpu.beginFrame();
-    for (const begin of [() => frame.beginShadowPass(shadowOptions), () => frame.beginPass({...passOptions, shadow: shadowOptions.target})]) {
+    for (const begin of beginPasses(frame)) {
       const pass = begin();
       drawAll(pass);
       pass.end();
