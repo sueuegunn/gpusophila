@@ -98,4 +98,4 @@ const grassDemo: Demo = {
   },
 };
 
-export {grassDemo};
+export {createBlades, createField, createGrass, grassDemo};
