@@ -9,6 +9,7 @@ type Result = {
   readonly errors: readonly string[];
 };
 
+const FOX = join(import.meta.dir, '../examples/models/fox');
 const TIMEOUT = 30_000;
 const CHROME_PATHS = [
   process.env.CHROME_PATH,
@@ -51,6 +52,9 @@ const runInChrome = async (script: string): Promise<Result> => {
     routes: {
       '/': new Response('<!DOCTYPE html><body><script type="module" src="/scenes.js"></script>', {headers: {'content-type': 'text/html'}}),
       '/scenes.js': new Response(script, {headers: {'content-type': 'text/javascript'}}),
+      '/Fox.gltf': new Response(Bun.file(join(FOX, 'Fox.gltf'))),
+      '/Fox.bin': new Response(Bun.file(join(FOX, 'Fox.bin'))),
+      '/Texture.png': new Response(Bun.file(join(FOX, 'Texture.png'))),
       '/result': async (request) => {
         resolve(await request.json() as Result);
         return new Response();

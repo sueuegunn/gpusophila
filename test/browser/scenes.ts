@@ -1,8 +1,11 @@
 // Runs in Chrome by `bun run check:browser`. Draws each scene, and sends the colors of its pixels to the script.
 import {Vector3} from 'mathue';
 import {
-  BoxFactory, Color, DirectionalLight, Gpu, PerspectiveCamera, StandardRenderer, type CanvasTarget, type ColorMode,
+  BoxFactory, Color, DirectionalLight, GltfLoader, Gpu, PerspectiveCamera, StandardRenderer, Transform,
+  type CanvasTarget, type ColorMode,
 } from '../../src/index.ts';
+import {AssetPack, type AssetImage, type AssetMaterial, type AssetSampler} from '../../src/asset/AssetPack.ts';
+import {toFloatBuffer, toIndices} from '../../src/asset/buffers.ts';
 
 type Point = readonly [x: number, y: number];
 type Check = {readonly name: string; readonly actual: unknown; readonly expected: unknown};
@@ -123,6 +126,124 @@ const checkManyInstances = (gpu: Gpu, standard: StandardRenderer): void => {
   checks.push({name: `every one of ${instances.length} instances is drawn`, actual: missing, expected: 0});
 };
 
+const SAMPLER: AssetSampler = {
+  wrapU: 'clamp-to-edge', wrapV: 'clamp-to-edge', magFilter: 'nearest', minFilter: 'linear', mipmapFilter: 'linear',
+};
+
+const createImage = async (width: number, height: number, draw: (context: CanvasRenderingContext2D) => void): Promise<AssetImage> => {
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  draw(canvas.getContext('2d')!);
+  return {source: await createImageBitmap(canvas, {premultiplyAlpha: 'none'})};
+};
+
+/** A square that fills the height of the view of `front`, facing the camera */
+const createSquare = (material: Partial<AssetMaterial>): AssetPack => {
+  const half = 5 * Math.tan(Math.PI / 8);
+  const primitive = {
+    positions: toFloatBuffer([-half, -half, 0, half, -half, 0, half, half, 0, -half, half, 0]),
+    normals: toFloatBuffer([0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1]),
+    uvs: toFloatBuffer([0, 1, 1, 1, 1, 0, 0, 0]),
+    indices: toIndices([0, 1, 2, 0, 2, 3], 4),
+    material: {baseColor: WHITE, baseColorTexture: null, alphaMode: 'opaque', alphaCutoff: 0.5, doubleSided: false, ...material},
+  } as const;
+  return new AssetPack([{transform: new Transform(), mesh: {primitives: [primitive]}, children: []}]);
+};
+
+const checkTexture = async (gpu: Gpu, standard: StandardRenderer): Promise<void> => {
+  const corners = await createImage(2, 2, (context) => {
+    ['#ff0000', '#00ff00', '#0000ff', '#808080'].forEach((color, i) => {
+      context.fillStyle = color;
+      context.fillRect(i % 2, Math.floor(i / 2), 1, 1);
+    });
+  });
+  const stripes = await createImage(1024, 1024, (context) => {
+    context.fillRect(0, 0, 1024, 1024);
+    context.fillStyle = '#ffffff';
+    for (let x = 0; x < 1024; x += 2) {
+      context.fillRect(x, 0, 1, 1024);
+    }
+  });
+  const read = (pack: AssetPack, points: Point[], colorMode: ColorMode): string[] => {
+    const target = createTarget(gpu, 1);
+    const frame = gpu.beginFrame();
+    const pass = frame.beginPass({target, camera: front, light: noSun, ambient: WHITE, clear: BLACK, colorMode});
+    standard.draw(pass, [pack.instantiate()]);
+    pass.end();
+    frame.submit();
+    return readColors(target, points);
+  };
+  const cornersPack = createSquare({baseColorTexture: {image: corners, sampler: SAMPLER}});
+  for (const colorMode of ['linear', 'srgbBlend', 'srgb'] as const) {
+    checks.push({
+      name: `a texture is the right way up, with its own colors (${colorMode})`,
+      actual: read(cornersPack, [[0.3, 0.2], [0.7, 0.2], [0.3, 0.8], [0.7, 0.8]], colorMode),
+      expected: ['#ff0000', '#00ff00', '#0000ff', '#808080'],
+    });
+  }
+  checks.push({
+    name: 'mipmaps average the amount of light',
+    actual: read(createSquare({baseColorTexture: {image: stripes, sampler: SAMPLER}}), [[0.5, 0.5], [0.4, 0.3]], 'linear'),
+    expected: ['#bcbcbc', '#bcbcbc'],
+  });
+};
+
+const checkAlpha = async (gpu: Gpu, standard: StandardRenderer): Promise<void> => {
+  // the left half is almost transparent, and the right half is opaque
+  const image = await createImage(2, 1, (context) => {
+    context.fillStyle = 'rgba(255, 255, 255, 0.2)';
+    context.fillRect(0, 0, 1, 1);
+    context.fillStyle = '#ffffff';
+    context.fillRect(1, 0, 1, 1);
+  });
+  // 0.6 does not fall on the border of rounding, unlike 0.5
+  const sheer = Color.linear(1, 1, 1, 0.6);
+  const read = (material: Partial<AssetMaterial>, colorMode: ColorMode = 'linear', turnsBack = false): string[] => {
+    const target = createTarget(gpu, 4);
+    const square = createSquare(material).instantiate();
+    if (turnsBack) {
+      square.transform.rotation.rotateY(Math.PI);
+    }
+    const frame = gpu.beginFrame();
+    const pass = frame.beginPass({target, camera: front, light: sun, ambient: BLACK, clear: BLACK, colorMode});
+    standard.draw(pass, [square]);
+    pass.end();
+    frame.submit();
+    return readColors(target, [[0.3, 0.5], [0.7, 0.5]]);
+  };
+  const baseColorTexture = {image, sampler: SAMPLER};
+  checks.push(
+    {name: 'opaque ignores alpha', actual: read({baseColorTexture}), expected: ['#ffffff', '#ffffff']},
+    {name: 'mask cuts out', actual: read({baseColorTexture, alphaMode: 'mask'}), expected: ['#000000', '#ffffff']},
+    {name: 'blend in linear', actual: read({baseColor: sheer, alphaMode: 'blend'}), expected: ['#cbcbcb', '#cbcbcb']},
+    {name: 'blend in sRGB is like CSS', actual: read({baseColor: sheer, alphaMode: 'blend'}, 'srgbBlend'), expected: ['#999999', '#999999']},
+    {name: 'the back is not drawn', actual: read({}, 'linear', true), expected: ['#000000', '#000000']},
+    {name: 'the back of a double-sided material is lit', actual: read({doubleSided: true}, 'linear', true), expected: ['#ffffff', '#ffffff']},
+  );
+};
+
+const checkFox = async (gpu: Gpu, standard: StandardRenderer): Promise<void> => {
+  const pack = await GltfLoader.load('/Fox.gltf');
+  if (!pack) {
+    errors.push('GltfLoader.load() returned null for the fox');
+    return;
+  }
+  const target = createTarget(gpu, 4);
+  const camera = new PerspectiveCamera({
+    position: new Vector3(200, 40, 0), target: new Vector3(0, 40, 0), up: new Vector3(0, 1, 0),
+    verticalFov: Math.PI / 4, near: 1, far: 1000,
+  });
+  const frame = gpu.beginFrame();
+  const pass = frame.beginPass({target, camera, light: noSun, ambient: WHITE, clear: BLACK});
+  standard.draw(pass, [pack.instantiate()]);
+  pass.end();
+  frame.submit();
+  const [body, corner] = readColors(target, [[0.5, 0.45], [0.02, 0.02]]);
+  const [r, g, b] = [1, 3, 5].map((start) => parseInt(body.slice(start, start + 2), 16));
+  checks.push({name: `the body of the fox is orange (${body})`, actual: [r > 150 && r > g && g > b, corner], expected: [true, '#000000']});
+};
+
 const checkCanvasSize = (gpu: Gpu): void => {
   const target = createTarget(gpu, 4, false);
   const widths = [1, 2, 3].map(() => {
@@ -151,6 +272,9 @@ const main = async (): Promise<void> => {
   checkLight(gpu, standard);
   checkDepth(gpu, standard);
   checkManyInstances(gpu, standard);
+  await checkTexture(gpu, standard);
+  await checkAlpha(gpu, standard);
+  await checkFox(gpu, standard);
   checkCanvasSize(gpu);
   // errors of WebGPU arrive later
   await gpu.device.queue.onSubmittedWorkDone();
