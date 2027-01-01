@@ -2,7 +2,7 @@
 
 How to use gpusophila, and the rules that decide whether your code is correct and fast. The library decides *how* to draw. You decide *what* to draw, *when*, and *in which order*.
 
-A complete program is in [examples/box/main.ts](../examples/box/main.ts).
+Complete programs are in [examples/box/main.ts](../examples/box/main.ts) and [examples/fox/main.ts](../examples/fox/main.ts).
 
 ## What you manage
 
@@ -11,10 +11,11 @@ A complete program is in [examples/box/main.ts](../examples/box/main.ts).
 | `Gpu` | `await Gpu.request()` or `Gpu.create(device)` | `gpu.dispose()` frees everything below too |
 | `CanvasTarget` | `gpu.createCanvasTarget(canvas)` | `target.dispose()` |
 | `StandardRenderer` | `new StandardRenderer(gpu)` | `standard.dispose()` |
-| `AssetPack` | `BoxFactory.create({size, color})` | `gpu.release(pack)` |
+| `AssetPack` | `await GltfLoader.load(url)` or `BoxFactory.create({size, color})` | `gpu.release(pack)` |
 | `ModelInstance` | `pack.instantiate()` | Nothing to do. It has no GPU resources. |
 
 - `Gpu.request()` returns `null` if WebGPU is not available. The reason is in the console.
+- `GltfLoader.load()` also returns `null` with the reason in the console. See [glTF](#gltf).
 - If the device is lost, `onLost` is called once. After that every call does nothing, so your loop may keep running.
 - A `Gpu` shares nothing with another `Gpu`. Mixing them throws an error.
 
@@ -57,18 +58,31 @@ for (const {camera, viewport} of views) {
 }
 ```
 
+## glTF
+
+`GltfLoader.load()` reads the default scene of a `.gltf` or `.glb` file: nodes, meshes, base colors and their textures, samplers, `doubleSided` and `alphaMode`. Skins, animations, morph targets, vertex colors and other textures are not supported yet. The console tells what was ignored.
+
+## Transparency
+
+Within one `draw()`, materials whose `alphaMode` is `BLEND` are drawn after all others, in the order of your array. For the right picture:
+
+1. Sort the instances that blend **from far to near**.
+2. Call `draw()` for solid things first, if you call it more than once in a pass.
+
+`MASK` cuts pixels out instead of blending, so its order does not matter.
+
 ## Rules for speed
 
 Breaking these is not an error. It is only slower.
 
 1. **Put instances of the same pack side by side, in one `draw()`.** Consecutive instances of a pack take one draw call for each primitive, even if their positions and poses differ. `[fox, fox, tree, tree]` is better than `[fox, tree, fox, tree]`. The library never reorders them, because the order is yours.
 2. **Create packs once, and instances from them.** GPU resources are made once for each pack, not for each instance.
-3. **Draw nearer things first** if they hide many others. The GPU skips the hidden pixels.
+3. **Put nearer solid things first** if they hide many others. The GPU skips the hidden pixels.
 4. **Skip what the camera can not see.** The library draws everything you pass.
 5. **Use few passes.** Each pass has a fixed cost, and its instances are sent to the GPU again.
 6. **Limit the pixels on high-resolution screens** with `createCanvasTarget(canvas, {maxPixelRatio: 2})`, or turn MSAA off with `samples: 1`.
 
-The first `draw()` of a new combination of renderer and target compiles a shader, so that frame may take longer.
+The first `draw()` of a new combination of renderer and target compiles a shader, and that of a new pack sends its data and textures to the GPU, so those frames may take longer.
 
 ## Canvas
 
