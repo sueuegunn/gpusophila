@@ -45,7 +45,7 @@ const box = BoxFactory.create({size: Vector3.one(), color: Color.fromHex('#14b8a
 const camera = new PerspectiveCamera({
   position: new Vector3(0, 1, 3), target: Vector3.zero(), up, verticalFov: Math.PI / 4, near: 0.1, far: 100,
 });
-const light = new DirectionalLight({direction: new Vector3(-1, -2, -2), color: Color.linear(1, 1, 1)});
+const light = new DirectionalLight({direction: new Vector3(-1, -3, -2), color: Color.linear(1, 1, 1)});
 const clear = Color.fromHex('#f8fafc');
 
 const render = (milliseconds: number): void => {
