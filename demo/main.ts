@@ -8,6 +8,8 @@ import {crowdDemo} from './scenes/crowd.ts';
 import {firefliesDemo} from './scenes/fireflies.ts';
 import {foxDemo} from './scenes/fox.ts';
 import {grassDemo} from './scenes/grass.ts';
+import {occlusionDemo} from './scenes/occlusion.ts';
+import {seeThroughDemo} from './scenes/seeThrough.ts';
 import {settingsDemo} from './scenes/settings.ts';
 import {shadowDemo} from './scenes/shadow.ts';
 import {viewportDemo} from './scenes/viewport.ts';
@@ -16,7 +18,7 @@ import {Stage} from './Stage.ts';
 
 // add a demo here to show its tab
 const DEMOS: readonly Demo[] = [
-  boxDemo, foxDemo, blendDemo, crowdDemo, shadowDemo, waterDemo, grassDemo, firefliesDemo, settingsDemo, alphaDemo, colorModeDemo, viewportDemo,
+  boxDemo, foxDemo, blendDemo, crowdDemo, shadowDemo, occlusionDemo, waterDemo, grassDemo, firefliesDemo, seeThroughDemo, settingsDemo, alphaDemo, colorModeDemo, viewportDemo,
 ];
 
 const find = (selector: string): HTMLElement => document.querySelector<HTMLElement>(selector)!;
