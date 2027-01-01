@@ -18,6 +18,7 @@ const server = Bun.serve({
   // only this computer can open it
   hostname: 'localhost',
   routes: {'/': index, '/models/*': serveModel},
-  development: true,
+  // rebuilds when the page is reloaded, without keeping a connection to the page
+  development: {hmr: false},
 });
 console.log(`Demo: ${server.url}`);

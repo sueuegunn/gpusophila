@@ -1,8 +1,7 @@
-import type {AssetPack, CanvasTarget, Frame, Gpu, StandardRenderer} from '../src/index.ts';
+import type {AssetPack, CanvasTarget, Frame, StandardRenderer} from '../src/index.ts';
 import type {Controls} from './Controls.ts';
 
 type DemoContext = {
-  readonly gpu: Gpu;
   readonly screen: CanvasTarget;
   readonly standard: StandardRenderer;
   readonly controls: Controls;

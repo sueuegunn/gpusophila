@@ -1,129 +1,122 @@
-import {Gpu, StandardRenderer} from '../src/index.ts';
 import {Controls} from './Controls.ts';
-import type {Demo, Scene} from './Demo.ts';
+import type {Demo} from './Demo.ts';
 import {alphaDemo} from './scenes/alpha.ts';
+import {blendDemo} from './scenes/blend.ts';
 import {boxDemo} from './scenes/box.ts';
 import {colorModeDemo} from './scenes/colorMode.ts';
 import {crowdDemo} from './scenes/crowd.ts';
 import {foxDemo} from './scenes/fox.ts';
 import {viewportDemo} from './scenes/viewport.ts';
+import {Stage} from './Stage.ts';
 
 // add a demo here to show its tab
-const DEMOS: readonly Demo[] = [boxDemo, foxDemo, crowdDemo, alphaDemo, colorModeDemo, viewportDemo];
+const DEMOS: readonly Demo[] = [boxDemo, foxDemo, blendDemo, crowdDemo, alphaDemo, colorModeDemo, viewportDemo];
 
-const find = <T extends HTMLElement>(selector: string): T => document.querySelector<T>(selector)!;
-const status = find('#status');
+const find = (selector: string): HTMLElement => document.querySelector<HTMLElement>(selector)!;
 
-const createTabs = (): Map<Demo, HTMLButtonElement> => new Map(DEMOS.map((demo) => {
+const showStatus = (text: string): void => {
+  find('#status').textContent = text;
+};
+
+const createStage = (): Promise<Stage | null> => Stage.create({
+  parent: find('#panel'),
+  onLost: () => showStatus('GPU との接続が切れました。ページを再読み込みしてください。'),
+  onFps: (fps) => {
+    find('#fps').textContent = `${fps} fps`;
+  },
+});
+
+const createTab = (id: string, title: string): HTMLButtonElement => {
   const tab = document.createElement('button');
-  tab.textContent = demo.title;
+  tab.textContent = title;
   tab.role = 'tab';
   tab.addEventListener('click', () => {
-    location.hash = demo.id;
+    location.hash = id;
   });
   find('#tabs').append(tab);
-  return [demo, tab];
-}));
+  return tab;
+};
 
-/** Shows the tab in the address, and keeps only its scene */
+/** Shows the tab in the address. The home, which is `null`, uses neither the GPU nor a render loop. */
 class DemoViewer {
-  private readonly gpu: Gpu;
-  private readonly screen;
-  private readonly standard: StandardRenderer;
-  private readonly tabs: Map<Demo, HTMLButtonElement>;
+  private readonly tabs: ReadonlyMap<Demo | null, HTMLButtonElement>;
   private demo: Demo | null;
   /** Controls of the open tab, which are new each time a tab is opened */
-  private parent: HTMLElement | null;
-  private scene: Scene | null;
-  private startedAt: number;
+  private controls: HTMLElement | null;
+  /** Exists only while a demo is open */
+  private stage: Promise<Stage | null> | null;
 
-  constructor(gpu: Gpu) {
-    this.gpu = gpu;
-    this.screen = gpu.createCanvasTarget(find<HTMLCanvasElement>('canvas'), {maxPixelRatio: 2});
-    this.standard = new StandardRenderer(gpu);
-    this.tabs = createTabs();
+  constructor() {
+    this.tabs = new Map<Demo | null, HTMLButtonElement>([
+      [null, createTab('', 'ホーム')],
+      ...DEMOS.map((demo) => [demo, createTab(demo.id, demo.title)] as const),
+    ]);
     this.demo = null;
-    this.parent = null;
-    this.scene = null;
-    this.startedAt = 0;
+    this.controls = null;
+    this.stage = null;
+    this.show(null);
   }
 
   async open(): Promise<void> {
-    const demo = DEMOS.find(({id}) => `#${id}` === location.hash) ?? DEMOS[0];
+    const demo = DEMOS.find(({id}) => `#${id}` === location.hash) ?? null;
     if (demo === this.demo) {
       return;
     }
-    this.close();
     this.demo = demo;
-    this.tabs.forEach((tab, {id}) => tab.setAttribute('aria-selected', String(id === demo.id)));
-    find('#description').textContent = demo.description;
-    status.textContent = '読み込み中…';
+    const controls = this.show(demo);
+    if (demo) {
+      await this.play(demo, controls);
+    } else {
+      this.leave();
+    }
+  }
 
-    // a new parent for each tab, because an old one may still be loading
-    const parent = document.createElement('div');
-    parent.id = 'controls';
-    find('#controls').replaceWith(parent);
-    this.parent = parent;
-    const {gpu, screen, standard} = this;
-    const scene = await demo.create({gpu, screen, standard, controls: new Controls(parent)});
-    if (parent !== this.parent) {
-      // another tab was opened while loading, or this one was opened again
-      scene?.packs.forEach((pack) => gpu.release(pack));
+  private async play(demo: Demo, controls: HTMLElement): Promise<void> {
+    this.stage ??= createStage();
+    const stage = await this.stage;
+    // another tab was opened while waiting, or this one was opened again
+    if (controls !== this.controls) {
       return;
     }
-    this.scene = scene;
-    this.startedAt = performance.now();
-    status.textContent = scene ? '' : '読み込めませんでした。理由はコンソールに出ています。';
-  }
-
-  private close(): void {
-    this.scene?.packs.forEach((pack) => this.gpu.release(pack));
-    this.scene = null;
-  }
-
-  draw(now: number): void {
-    if (this.scene) {
-      const frame = this.gpu.beginFrame();
-      this.scene.draw(frame, Math.max(now - this.startedAt, 0) / 1000);
-      frame.submit();
+    if (!stage) {
+      this.stage = null;
+      showStatus('このブラウザでは WebGPU を使えません。');
+      return;
     }
+    stage.stop();
+    const {screen, standard} = stage;
+    const scene = await demo.create({screen, standard, controls: new Controls(controls)});
+    // a scene that is not played has nothing on the GPU to release
+    if (controls !== this.controls) {
+      return;
+    }
+    showStatus(scene ? '' : '読み込めませんでした。理由はコンソールに出ています。');
+    if (scene) {
+      stage.play(scene);
+    }
+  }
+
+  private show(demo: Demo | null): HTMLElement {
+    this.tabs.forEach((tab, key) => tab.setAttribute('aria-selected', String(key === demo)));
+    find('#home').hidden = demo !== null;
+    find('#info').hidden = find('#fps').hidden = demo === null;
+    find('#fps').textContent = '';
+    find('#description').textContent = demo?.description ?? '';
+    showStatus(demo ? '読み込み中…' : '');
+
+    const controls = document.createElement('div');
+    controls.id = 'controls';
+    find('#controls').replaceWith(controls);
+    this.controls = controls;
+    return controls;
+  }
+
+  private leave(): void {
+    void this.stage?.then((stage) => stage?.dispose());
+    this.stage = null;
   }
 }
 
-const createFpsCounter = (): (now: number) => void => {
-  let frames = 0;
-  let since = performance.now();
-  return (now) => {
-    frames++;
-    if (now - since >= 500) {
-      find('#fps').textContent = `${Math.round(frames * 1000 / (now - since))} fps`;
-      frames = 0;
-      since = now;
-    }
-  };
-};
-
-const main = async (): Promise<void> => {
-  const gpu = await Gpu.request({
-    onLost: () => {
-      status.textContent = 'GPU との接続が切れました。ページを再読み込みしてください。';
-    },
-  });
-  if (!gpu) {
-    status.textContent = 'このブラウザでは WebGPU を使えません。';
-    return;
-  }
-
-  const viewer = new DemoViewer(gpu);
-  const countFrame = createFpsCounter();
-  const render = (now: number): void => {
-    requestAnimationFrame(render);
-    viewer.draw(now);
-    countFrame(now);
-  };
-  window.addEventListener('hashchange', () => void viewer.open());
-  void viewer.open();
-  requestAnimationFrame(render);
-};
-
-void main();
+const viewer = new DemoViewer();
+window.addEventListener('hashchange', () => void viewer.open());
+void viewer.open();
