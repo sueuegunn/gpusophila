@@ -9,7 +9,7 @@ type Result = {
   readonly errors: readonly string[];
 };
 
-const FOX = join(import.meta.dir, '../examples/models/fox');
+const FOX = join(import.meta.dir, '../demo/models/fox');
 const TIMEOUT = 30_000;
 const CHROME_PATHS = [
   process.env.CHROME_PATH,

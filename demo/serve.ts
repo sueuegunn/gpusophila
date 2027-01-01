@@ -1,7 +1,5 @@
-// Serves the examples. Set PORT to change the port.
+// Serves the demo. Set PORT to change the port.
 import {join, normalize, sep} from 'node:path';
-import box from './box/index.html';
-import fox from './fox/index.html';
 import index from './index.html';
 
 const MODELS = join(import.meta.dir, 'models');
@@ -19,7 +17,7 @@ const server = Bun.serve({
   port: process.env.PORT ?? 3000,
   // only this computer can open it
   hostname: 'localhost',
-  routes: {'/': index, '/box': box, '/fox': fox, '/models/*': serveModel},
+  routes: {'/': index, '/models/*': serveModel},
   development: true,
 });
-console.log(`Examples: ${server.url}`);
+console.log(`Demo: ${server.url}`);

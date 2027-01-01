@@ -38,7 +38,7 @@
     "build": "rm -rf dist && bun run build:js && bun run build:types",
     "build:js": "bun build ./src/index.ts --outdir dist --target browser --format esm --packages external --sourcemap=linked",
     "build:types": "tsc -p tsconfig.build.json",
-    "example": "bun examples/serve.ts",
+    "demo": "bun demo/serve.ts",
     "test": "bun test",
     "test:cov": "bun test --coverage",
     "check": "bun run typecheck && bun run test && bun run build && bun run check:dist && bun run check:alloc",

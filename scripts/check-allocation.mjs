@@ -1,10 +1,12 @@
-// Measures the bytes that StandardRenderer.draw() allocates per call once optimized by V8, the engine of Chrome.
+// Measures the bytes that applying animations and StandardRenderer.draw() allocate per call once optimized by V8, the engine of Chrome.
 // Run `bun run build` first, then `bun run check:alloc`. Bun can not run this because its engine is not V8.
 import {Vector3} from 'mathue';
-import {BoxFactory, Color, DirectionalLight, Gpu, PerspectiveCamera, StandardRenderer} from '../dist/index.js';
+import {readFile} from 'node:fs/promises';
+import {BoxFactory, Color, DirectionalLight, GltfLoader, Gpu, PerspectiveCamera, StandardRenderer} from '../dist/index.js';
 
 const DRAWS = 100;
 const INSTANCES = 50;
+const FOXES = 5;
 const WARMUP_FRAMES = 80;
 const MEASURED_FRAMES = 10;
 const MAX_ATTEMPTS = 6;
@@ -35,7 +37,7 @@ const device = {
   ),
   limits: {maxTextureDimension2D: 8192},
   lost: new Promise(() => {}),
-  queue: nothing('submit', 'writeBuffer', 'writeTexture'),
+  queue: nothing('submit', 'writeBuffer', 'writeTexture', 'copyExternalImageToTexture'),
   createTexture: () => texture,
   createBuffer: ({size}) => ({getMappedRange: () => new ArrayBuffer(size), unmap() {}, destroy() {}}),
   createCommandEncoder: () => ({beginRenderPass: () => passEncoder, finish: () => ({})}),
@@ -65,9 +67,23 @@ const instances = Array.from({length: INSTANCES}, (_, index) => {
   return instance;
 });
 
+const foxPack = await GltfLoader.load(new URL('../demo/models/fox/Fox.gltf', import.meta.url).href, {
+  loadBinary: async (url) => new Uint8Array(await readFile(new URL(url))).buffer,
+  decodeImage: async () => ({width: 1, height: 1}),
+});
+const foxes = Array.from({length: FOXES}, () => foxPack.instantiate());
+
+// A fraction takes memory when it is passed to a function, which is the cost of the caller.
+// The string makes V8 keep these in the array as objects, so that only what the library allocates is measured.
+const times = ['', ...Array.from({length: DRAWS + FOXES}, (_, i) => (i * 0.0123) % 0.7 + 0.001)];
+
 const drawAll = (pass) => {
   for (let i = 0; i < DRAWS; i++) {
     standard.draw(pass, instances);
+    for (let j = 0; j < FOXES; j++) {
+      foxes[j].applyAnimation('Walk', times[1 + i + j]);
+    }
+    standard.draw(pass, foxes);
   }
 };
 
@@ -109,7 +125,7 @@ for (let attempt = 1; attempt <= MAX_ATTEMPTS && bytes > MAX_BYTES_PER_DRAW * DR
 }
 
 const bytesPerDraw = bytes / DRAWS;
-const result = `StandardRenderer.draw() of ${INSTANCES} instances: ${bytesPerDraw.toFixed(1)} bytes/call`;
+const result = `Drawing ${INSTANCES} boxes and ${FOXES} animated foxes: ${bytesPerDraw.toFixed(1)} bytes/call`;
 if (bytesPerDraw > MAX_BYTES_PER_DRAW) {
   console.error(`Allocating. ${result}`);
   process.exitCode = 1;

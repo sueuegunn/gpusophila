@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="ja">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>gpusophila - demo</title>
+    <link rel="icon" href="../assets/icon.svg">
+    <link rel="stylesheet" href="./style.css">
+  </head>
+  <body>
+    <nav>
+      <h1>gpusophila</h1>
+      <div id="tabs" role="tablist" aria-orientation="vertical"></div>
+    </nav>
+    <main id="panel" role="tabpanel">
+      <canvas></canvas>
+      <section id="info">
+        <p id="description"></p>
+        <div id="controls"></div>
+        <p id="status" role="status"></p>
+      </section>
+      <output id="fps"></output>
+    </main>
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>
