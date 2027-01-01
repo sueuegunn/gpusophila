@@ -56,6 +56,7 @@ More are in [demo/scenes](../demo/scenes), one file for each feature.
 | `CanvasTarget` | `gpu.createCanvasTarget(canvas)` | `target.dispose()` |
 | `ShadowMap` | `gpu.createShadowMap({size})` | `shadowMap.dispose()` |
 | `StandardRenderer` | `new StandardRenderer(gpu)` | `standard.dispose()` |
+| `ShaderRenderer` | `await ShaderRenderer.create(gpu, {...})` | `renderer.dispose()` |
 | `AssetPack` | `await GltfLoader.load(url)` or `BoxFactory.create({size, color})` | `gpu.release(pack)` |
 | `ModelInstance` | `pack.instantiate()` | Nothing to do. It has no GPU resources. |
 
@@ -161,6 +162,62 @@ Within one `draw()`, materials whose `alphaMode` is `BLEND` are drawn after all 
 2. Call `draw()` for solid things first, if you call it more than once in a pass.
 
 `MASK` cuts pixels out instead of blending, so its order does not matter.
+
+## Custom shaders
+
+`ShaderRenderer` draws the same instances as `StandardRenderer`, with your own WGSL for shapes and colors. Skins, shadows, transparency and `colorMode` keep working.
+
+```ts
+const water = await ShaderRenderer.create(gpu, {
+  uniforms: {time: 'f32', waveHeight: 'f32', deepColor: 'color'},
+  alphaMode: 'blend', // that of each material by default
+  vertex: `
+    fn moveVertex(vertex: gs_Vertex) -> gs_Vertex {
+      var moved = vertex;
+      let angle = vertex.position.x + gs_uniforms.time;
+      moved.position.y += sin(angle) * gs_uniforms.waveHeight;
+      moved.normal = normalize(vec3f(-cos(angle) * gs_uniforms.waveHeight, 1.0, 0.0));
+      return moved;
+    }`,
+  fragment: `
+    fn shade(surface: gs_Surface) -> gs_Output {
+      var output = gs_createOutput(surface);
+      output.color = vec4f(gs_uniforms.deepColor.rgb * gs_getLight(surface), 0.7);
+      return output;
+    }`,
+});
+
+water.draw(pass, [lake], {uniforms: {time, waveHeight: 0.3, deepColor}});
+```
+
+- Both `vertex` and `fragment` are optional. Without them, the result is that of `StandardRenderer`.
+- **If you change the shape, change the normal too.** Otherwise it is lit as if it were still flat, and nothing reports it.
+- **Draw it to the shadow map with the same uniforms**, so that the shadow moves with the shape.
+- To cut pixels out, use `alphaMode: 'mask'` and return an alpha less than the cutoff, which is 0.5 if the material has none. `discard` in an opaque shader does not cut its shadow.
+- Create a renderer once, not in every frame. To change a value, use `uniforms`: each `draw()` keeps those of its call.
+
+| Type of a uniform | Give |
+|---|---|
+| `f32` | `number` |
+| `vec2f`, `vec3f`, `vec4f`, `mat4x4f` | `Vector2`, `Vector3`, `Vector4`, `Matrix4` |
+| `color` | `Color`. It is a `vec4f` in the shader, converted for the `colorMode` of the pass. |
+
+These are all the names that you may use. They keep their meaning in later versions.
+
+| Name | Meaning |
+|---|---|
+| `gs_uniforms.name` | Your uniforms |
+| `gs_Vertex` | `position` and `normal` in the world, `uv`, and `modelPosition`, which is the position in the model after its skin |
+| `gs_Surface` | `position` and `normal` in the world, `uv`, and `color`, which is the color of the material with its texture |
+| `gs_Output` | `color`, with its alpha |
+| `gs_createOutput(surface)` | What `StandardRenderer` would draw. Change only what you need. |
+| `gs_getLight(surface)` | All light that reaches the surface, with shadows. **Use this unless you need only a part of it**, because lights added to the library later will be included. |
+| `gs_getSunlight(surface)`, `gs_getAmbient()` | Each part of the light |
+| `gs_getViewDirection(position)` | Direction from a position in the world to the camera, with a length of 1. In a shadow pass, to the sun. |
+
+`create()` throws at mistakes in WGSL, with the line in your code. It also throws at what would break in later versions: `@group` and `@binding`, `override`, `gs_Output(...)` instead of `gs_createOutput(surface)`, and your own names that begin with `gs_`.
+
+See [demo/scenes/water.ts](../demo/scenes/water.ts) and [demo/scenes/grass.ts](../demo/scenes/grass.ts).
 
 ## Rules for speed
 
