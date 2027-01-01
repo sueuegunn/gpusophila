@@ -6,11 +6,12 @@ import {boxDemo} from './scenes/box.ts';
 import {colorModeDemo} from './scenes/colorMode.ts';
 import {crowdDemo} from './scenes/crowd.ts';
 import {foxDemo} from './scenes/fox.ts';
+import {shadowDemo} from './scenes/shadow.ts';
 import {viewportDemo} from './scenes/viewport.ts';
 import {Stage} from './Stage.ts';
 
 // add a demo here to show its tab
-const DEMOS: readonly Demo[] = [boxDemo, foxDemo, blendDemo, crowdDemo, alphaDemo, colorModeDemo, viewportDemo];
+const DEMOS: readonly Demo[] = [boxDemo, foxDemo, blendDemo, crowdDemo, shadowDemo, alphaDemo, colorModeDemo, viewportDemo];
 
 const find = (selector: string): HTMLElement => document.querySelector<HTMLElement>(selector)!;
 
@@ -84,8 +85,8 @@ class DemoViewer {
       return;
     }
     stage.stop();
-    const {screen, standard} = stage;
-    const scene = await demo.create({screen, standard, controls: new Controls(controls)});
+    const {gpu, screen, standard} = stage;
+    const scene = await demo.create({gpu, screen, standard, controls: new Controls(controls)});
     // a scene that is not played has nothing on the GPU to release
     if (controls !== this.controls) {
       return;

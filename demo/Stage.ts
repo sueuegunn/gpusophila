@@ -1,4 +1,4 @@
-import {Gpu, StandardRenderer, type AssetPack, type CanvasTarget} from '../src/index.ts';
+import {Gpu, StandardRenderer, type CanvasTarget} from '../src/index.ts';
 import type {Scene} from './Demo.ts';
 
 type StageOptions = {
@@ -11,7 +11,7 @@ type StageOptions = {
 class Stage {
   readonly screen: CanvasTarget;
   readonly standard: StandardRenderer;
-  private readonly gpu: Gpu;
+  readonly gpu: Gpu;
   private readonly canvas: HTMLCanvasElement;
   private readonly onFps: StageOptions['onFps'];
   private scene: Scene | null;
@@ -59,12 +59,9 @@ class Stage {
   /** Stops the loop, and releases what the scene had */
   stop(): void {
     cancelAnimationFrame(this.request);
-    this.release(this.scene?.packs ?? []);
+    this.scene?.dispose?.();
+    this.scene?.packs.forEach((pack) => this.gpu.release(pack));
     this.scene = null;
-  }
-
-  private release(packs: readonly AssetPack[]): void {
-    packs.forEach((pack) => this.gpu.release(pack));
   }
 
   dispose(): void {

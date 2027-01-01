@@ -1,7 +1,8 @@
-import type {AssetPack, CanvasTarget, Frame, StandardRenderer} from '../src/index.ts';
+import type {AssetPack, CanvasTarget, Frame, Gpu, StandardRenderer} from '../src/index.ts';
 import type {Controls} from './Controls.ts';
 
 type DemoContext = {
+  readonly gpu: Gpu;
   readonly screen: CanvasTarget;
   readonly standard: StandardRenderer;
   readonly controls: Controls;
@@ -10,6 +11,8 @@ type DemoContext = {
 type Scene = {
   /** Released when another tab is opened */
   readonly packs: readonly AssetPack[];
+  /** Frees what is not a pack. Called only if it was drawn, so create such things in `draw()`. */
+  readonly dispose?: () => void;
   /** Draws one frame. The seconds are counted from when the tab was opened. */
   readonly draw: (frame: Frame, seconds: number) => void;
 };
