@@ -214,3 +214,11 @@ test('Gpu.request() returns null with a warning if there is no adapter', async (
   Object.defineProperty(navigator, 'gpu', {value: original, configurable: true});
   warning.mockRestore();
 });
+
+test('a transform that is not a number is reported, instead of drawing nothing', () => {
+  const fake = setup();
+  const box = fake.pack.instantiate();
+  box.transform.position.set(NaN, 0, 0);
+  const pass = fake.gpu.beginFrame().beginPass(fake.passOptions);
+  expect(() => fake.standard.draw(pass, [box])).toThrow('not a number');
+});

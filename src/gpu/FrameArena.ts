@@ -21,6 +21,7 @@ type FrameArenaOptions = {
  * Everything is sent to the GPU at once by `flush()`, and the buffers are reused in the next frame.
  */
 class FrameArena {
+  readonly layout: GPUBindGroupLayout;
   private readonly device: GPUDevice;
   private readonly options: FrameArenaOptions;
   private readonly chunks: Chunk[];
@@ -29,6 +30,7 @@ class FrameArena {
   constructor(device: GPUDevice, options: FrameArenaOptions) {
     this.device = device;
     this.options = options;
+    this.layout = options.layout;
     this.chunks = [];
     this.chunkIndex = 0;
   }
@@ -38,10 +40,14 @@ class FrameArena {
     return this.chunks[this.chunkIndex];
   }
 
+  /** Whether the next `allocate()` moves to another chunk */
+  get isFull(): boolean {
+    return this.chunkIndex < this.chunks.length && this.current.used >= this.options.slotsPerChunk;
+  }
+
   /** Returns the index of a new slot in `current`, which may have moved to another chunk */
   allocate(): number {
-    const {slotsPerChunk} = this.options;
-    if (this.chunks.length > 0 && this.current.used >= slotsPerChunk) {
+    if (this.isFull) {
       this.chunkIndex++;
     }
     if (this.chunkIndex >= this.chunks.length) {

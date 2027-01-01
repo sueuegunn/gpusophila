@@ -2,10 +2,9 @@ import type {AssetPack} from '../asset/AssetPack.ts';
 import {fail, warn} from '../log.ts';
 import {CanvasTarget, type CanvasTargetOptions} from './CanvasTarget.ts';
 import {Frame} from './Frame.ts';
-import {FrameArena} from './FrameArena.ts';
+import type {FrameArena} from './FrameArena.ts';
+import {createInstanceArena, createPassArena} from './frameData.ts';
 import {GpuResources} from './GpuResources.ts';
-import {InstanceStruct} from './InstanceStruct.ts';
-import {PASS_BYTE_STRIDE, PassStruct} from './Pass.ts';
 import {RegionClearer} from './RegionClearer.ts';
 
 type GpuOptions = {
@@ -17,16 +16,9 @@ type GpuRequestOptions = GpuOptions & {
   readonly powerPreference?: GPUPowerPreference;
 };
 
-const PASSES_PER_CHUNK = 16;
-const INSTANCES_PER_CHUNK = 1024;
-
 /** Everything that belongs to one GPUDevice. Each Gpu is independent and shares nothing with others. */
 class Gpu {
   readonly device: GPUDevice;
-  /** @internal */
-  readonly passLayout: GPUBindGroupLayout;
-  /** @internal */
-  readonly instanceLayout: GPUBindGroupLayout;
   /** @internal */
   readonly passArena: FrameArena;
   /** @internal */
@@ -50,50 +42,12 @@ class Gpu {
     this._isLost = false;
     this._isDisposed = false;
 
-    const visibility = GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT;
-    this.passLayout = device.createBindGroupLayout({
-      label: 'gpusophila pass',
-      entries: [{
-        binding: 0,
-        visibility,
-        buffer: {type: 'uniform', hasDynamicOffset: true, minBindingSize: PassStruct.byteSize},
-      }],
-    });
-    this.instanceLayout = device.createBindGroupLayout({
-      label: 'gpusophila instances',
-      entries: [{
-        binding: 0,
-        visibility,
-        buffer: {type: 'read-only-storage', minBindingSize: InstanceStruct.byteSize},
-      }],
-    });
-    this.passArena = new FrameArena(device, {
-      label: 'gpusophila pass',
-      usage: GPUBufferUsage.UNIFORM,
-      layout: this.passLayout,
-      byteStride: PASS_BYTE_STRIDE,
-      bindingSize: PassStruct.byteSize,
-      slotsPerChunk: PASSES_PER_CHUNK,
-    });
-    this.instanceArena = new FrameArena(device, {
-      label: 'gpusophila instances',
-      usage: GPUBufferUsage.STORAGE,
-      layout: this.instanceLayout,
-      byteStride: InstanceStruct.byteSize,
-      slotsPerChunk: INSTANCES_PER_CHUNK,
-    });
+    this.passArena = createPassArena(device);
+    this.instanceArena = createInstanceArena(device);
     this.resources = new GpuResources(device);
-    this.regionClearer = new RegionClearer(device, this.passLayout);
+    this.regionClearer = new RegionClearer(device, this.passArena.layout);
 
-    void device.lost.then((info) => {
-      this._isLost = true;
-      // lost on purpose
-      if (this._isDisposed || info.reason === 'destroyed') {
-        return;
-      }
-      warn(`the GPU device was lost, and nothing is drawn from now on. ${info.message}`);
-      onLost?.(info);
-    });
+    void this.watchLoss(onLost);
   }
 
   /** Uses a device that you prepared. `dispose()` does not destroy it. */
@@ -204,6 +158,17 @@ class Gpu {
     this.instanceArena.reset();
     this.resources.destroyRetired();
     this.frame = null;
+  }
+
+  private async watchLoss(onLost: GpuOptions['onLost']): Promise<void> {
+    const info = await this.device.lost;
+    this._isLost = true;
+    // lost on purpose
+    if (this._isDisposed || info.reason === 'destroyed') {
+      return;
+    }
+    warn(`the GPU device was lost, and nothing is drawn from now on. ${info.message}`);
+    onLost?.(info);
   }
 
   private assertUsable(name: string): void {

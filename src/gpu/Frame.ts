@@ -1,6 +1,7 @@
+import type {Color} from '../Color.ts';
 import {fail} from '../log.ts';
 import type {CanvasTarget} from './CanvasTarget.ts';
-import {toAttachmentColor} from './colorMode.ts';
+import {toAttachmentColor, type ColorMode} from './colorMode.ts';
 import type {Gpu} from './Gpu.ts';
 import {Pass, PASS_BYTE_STRIDE, PassStruct, writePassUniforms, type PassOptions} from './Pass.ts';
 import {toPixelRect, type Viewport} from './Viewport.ts';
@@ -34,46 +35,66 @@ class Frame {
   }
 
   beginPass(options: PassOptions): Pass {
-    const {gpu, encoder, drawnTargets} = this;
     const {target, clear, viewport = WHOLE, colorMode = 'linear'} = options;
+    this.assertCanBegin(target);
+    if (!this.gpu.isLost && !this.drawnTargets.has(target)) {
+      target.resize();
+    }
+
+    const {width, height} = target.canvas;
+    const rect = toPixelRect(viewport, width, height);
+    const aspect = Math.max(1, rect.width) / Math.max(1, rect.height);
+    // checks the camera and the light even if nothing is drawn
+    writePassUniforms(uniforms, options, aspect, colorMode);
+
+    const isWhole = rect.width === width && rect.height === height;
+    const encoder = this.beginEncoder(target, colorMode, isWhole ? clear : undefined);
+    this.pass = new Pass(this, encoder, target, colorMode);
+    if (encoder) {
+      encoder.setViewport(rect.x, rect.y, rect.width, rect.height, 0, 1);
+      encoder.setScissorRect(rect.x, rect.y, rect.width, rect.height);
+      this.bindUniforms(encoder);
+    }
+    if (clear && !isWhole) {
+      // loadOp can only clear the whole target
+      this.gpu.regionClearer.draw(this.pass);
+    }
+    return this.pass;
+  }
+
+  private assertCanBegin(target: CanvasTarget): void {
     if (this._isSubmitted) {
       fail('beginPass(): the frame has already been submitted. Call gpu.beginFrame() for a new frame.');
     }
     if (this.pass && !this.pass.isEnded) {
       fail('beginPass(): the previous pass has not ended. Call pass.end() first.');
     }
-    if (target.gpu !== gpu) {
+    if (target.gpu !== this.gpu) {
       fail('beginPass(): the target was created by another Gpu. Use gpu.createCanvasTarget() of the same Gpu.');
     }
     if (target.isDisposed) {
       fail('beginPass(): the target has already been disposed.');
     }
+  }
 
+  /** Returns `null` if the device was lost */
+  private beginEncoder(target: CanvasTarget, colorMode: ColorMode, clear?: Color): GPURenderPassEncoder | null {
+    const {encoder, drawnTargets} = this;
+    if (!encoder || this.gpu.isLost) {
+      return null;
+    }
+
+    // the textures may have the picture of an older frame, so the first pass always clears them
     const isFirst = !drawnTargets.has(target);
-    if (isFirst && !gpu.isLost) {
-      target.resize();
-    }
-    const {width, height} = target.canvas;
-    const rect = toPixelRect(viewport, width, height);
-    const aspect = Math.max(1, rect.width) / Math.max(1, rect.height);
-
-    // checks the camera and the light even if nothing is drawn
-    writePassUniforms(uniforms, options, aspect, colorMode);
-
-    if (!encoder || gpu.isLost) {
-      this.pass = new Pass(this, null, target, colorMode);
-      return this.pass;
-    }
-
-    const isWhole = rect.width === width && rect.height === height;
-    const color = target.createColorAttachment(colorMode);
-    const passEncoder = encoder.beginRenderPass({
+    drawnTargets.add(target);
+    const {view, resolveTarget} = target.createColorAttachment(colorMode);
+    return encoder.beginRenderPass({
       label: 'gpusophila pass',
       colorAttachments: [{
-        ...color,
-        // the textures may have the picture of an older frame, so the first pass always clears them
-        loadOp: isFirst || (clear && isWhole) ? 'clear' : 'load',
-        clearValue: clear && isWhole ? toAttachmentColor(clear, colorMode) : BLACK,
+        view,
+        resolveTarget,
+        loadOp: isFirst || clear ? 'clear' : 'load',
+        clearValue: clear ? toAttachmentColor(clear, colorMode) : BLACK,
         // the next pass may be drawn over this
         storeOp: 'store',
       }],
@@ -84,22 +105,14 @@ class Frame {
         depthStoreOp: 'discard',
       },
     });
-    drawnTargets.add(target);
+  }
 
-    passEncoder.setViewport(rect.x, rect.y, rect.width, rect.height, 0, 1);
-    passEncoder.setScissorRect(rect.x, rect.y, rect.width, rect.height);
-
-    const slot = gpu.passArena.allocate();
-    const {data, bindGroup} = gpu.passArena.current;
-    data.set(uniforms, slot * PASS_BYTE_STRIDE / 4);
-    passEncoder.setBindGroup(0, bindGroup, [slot * PASS_BYTE_STRIDE]);
-
-    this.pass = new Pass(this, passEncoder, target, colorMode);
-    if (clear && !isWhole) {
-      // loadOp can only clear the whole target
-      gpu.regionClearer.draw(this.pass);
-    }
-    return this.pass;
+  private bindUniforms(encoder: GPURenderPassEncoder): void {
+    const {passArena} = this.gpu;
+    const byteOffset = passArena.allocate() * PASS_BYTE_STRIDE;
+    const {data, bindGroup} = passArena.current;
+    data.set(uniforms, byteOffset / 4);
+    encoder.setBindGroup(0, bindGroup, [byteOffset]);
   }
 
   submit(): void {
